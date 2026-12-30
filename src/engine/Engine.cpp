@@ -91,10 +91,7 @@ static uint64_t FxStateHash(const std::string& state) {
 // parameters into another, and for a state capture it means writing one
 // insert's patch onto another's descriptor.
 static uint64_t FxIdentity(const EffectDesc& d) {
-    const uint64_t h = (uint64_t)std::hash<std::string>{}(d.pluginName);
-    // FNV-style mixing: the two halves must not cancel for a swapped pair
-    // (type 3 + name X vs type 4 + name Y).
-    return ((uint64_t)(int)d.type * 1099511628211ull) ^ (h + 0x9e3779b97f4a7c15ull);
+    return FxAudioIdentity(d.type, d.pluginName);
 }
 
 // Equal-power pan: pan -1 = hard left, 0 = center (-3 dB each), +1 = hard
@@ -756,8 +753,12 @@ void Engine::Graph::RenderMonitorOnly(Engine& e, float* out, size_t frames) {
         // insert detects internally for as long as it lasts (the documented
         // no-key behavior). Nothing is delayed either — with no key there is no
         // input timeline to align to.
-        for (auto& fx : b.fx)
-            if (fx) fx->Process(nb, static_cast<int>(frames));
+        for (size_t fi = 0; fi < b.fx.size(); fi++) {
+            if (!b.fx[fi]) continue;
+            e.CaptureFxAudio(b.id, false, (int)fi, b.fxIdentity[fi],
+                b.fx[fi].get(), nb, nullptr, frames, fOutputRate, false);
+            b.fx[fi]->Process(nb, static_cast<int>(frames));
+        }
         float npl = 0.0f, npr = 0.0f;                   // per-track meter
         for (size_t i = 0; i < frames; i++) {
             const float l = std::fabs(nb[i * 2 + 0]);
@@ -1067,15 +1068,20 @@ void Engine::Graph::RenderSegment(Engine& e, float* out, size_t frames,
         // audible this block was skipped, and its buffer was zeroed with every
         // other node's, so a muted key track keys with silence.
         for (size_t fi = 0; fi < b.fx.size(); fi++) {
+            const float* key = nullptr;
             if (b.fx[fi] && fi < b.fxKeyNode.size() && b.fxKeyNode[fi] >= 0) {
                 std::memset(fKeyScratch.data(), 0, nfloats * sizeof(float));
                 b.fxKeyDelay[fi].ProcessAdd(
                     fNodeBufs[(size_t)b.fxKeyNode[fi]].data(),
                     fKeyScratch.data(), frames, 1.0f);
                 b.fx[fi]->SetSidechain(fKeyScratch.data(), (int)frames);
+                key = fKeyScratch.data();
             }
+            const bool bypassed = b.fxBypass[fi].load(std::memory_order_relaxed);
+            e.CaptureFxAudio(b.id, false, (int)fi, b.fxIdentity[fi],
+                b.fx[fi].get(), nb, key, frames, fOutputRate, bypassed);
             RunInsertSlot(b.fx[fi].get(), b.fxDryDelay[fi],
-                      b.fxBypass[fi].load(std::memory_order_relaxed),
+                      bypassed,
                       b.fxMix[fi].load(std::memory_order_relaxed),
                       nb, frames, fScratch.data());
         }
@@ -1125,6 +1131,7 @@ void Engine::Graph::RenderSegment(Engine& e, float* out, size_t frames,
     // staged exactly like a track insert's — every node has been rendered by
     // now, so any track can be a key here.
     for (size_t fi = 0; fi < fMasterFx.size(); fi++) {
+        const float* key = nullptr;
         if (fMasterFx[fi] && fi < fMasterFxKeyNode.size()
             && fMasterFxKeyNode[fi] >= 0) {
             std::memset(fKeyScratch.data(), 0, nfloats * sizeof(float));
@@ -1132,9 +1139,13 @@ void Engine::Graph::RenderSegment(Engine& e, float* out, size_t frames,
                 fNodeBufs[(size_t)fMasterFxKeyNode[fi]].data(),
                 fKeyScratch.data(), frames, 1.0f);
             fMasterFx[fi]->SetSidechain(fKeyScratch.data(), (int)frames);
+            key = fKeyScratch.data();
         }
+        const bool bypassed = fMasterFxBypass[fi].load(std::memory_order_relaxed);
+        e.CaptureFxAudio(kInvalidTrackId, true, (int)fi, fMasterFxIdentity[fi],
+            fMasterFx[fi].get(), out, key, frames, fOutputRate, bypassed);
         RunInsertSlot(fMasterFx[fi].get(), fMasterFxDelay[fi],
-                  fMasterFxBypass[fi].load(std::memory_order_relaxed),
+                  bypassed,
                   fMasterFxMix[fi].load(std::memory_order_relaxed),
                   out, frames, fScratch.data());
     }
@@ -1209,6 +1220,21 @@ void Engine::Graph::RenderSegment(Engine& e, float* out, size_t frames,
 }
 
 // --- Engine -----------------------------------------------------------
+
+void Engine::CaptureFxAudio(TrackId track, bool master, int fx,
+                            uint64_t identity, IEffect* effect,
+                            const float* input, const float* key, size_t frames,
+                            double rate, bool bypassed) {
+    if (!effect) return;
+    float params[kWatchMax];
+    int count = -1;
+    for (int s = 0; s < kWatchSlots; s++) {
+        if (!fWatchAudio[s].Matches(track, master, fx, identity)) continue;
+        if (count < 0) count = effect->ControlValues(params, kWatchMax);
+        fWatchAudio[s].Capture(track, master, fx, identity, input, key,
+                              frames, rate, bypassed, params, count);
+    }
+}
 
 Engine::Engine() {
     for (int i = 0; i < kMeterFxMax; i++)
@@ -1793,11 +1819,9 @@ void Engine::CaptureFxStates(Project& project) {
                 capture(b.fx[i].get(), t->fx[i]);
         }
     }
-    // The master chain DROPS inserts that fail to build, so fMasterFx is not
-    // index-aligned with project.masterFx; the identity check is the same
-    // alignment rule SyncFx uses for it. An insert whose effect is missing is
-    // skipped — its stored state is what an uninstalled plugin has, not
-    // something to overwrite.
+    // The master chain keeps model indices, including null missing inserts.
+    // Identity still guards an old graph while a replacement is being built;
+    // a missing effect leaves its stored state intact.
     for (size_t i = 0; i < g->fMasterFx.size() && i < project.masterFx.size(); i++)
         if (i < g->fMasterFxIdentity.size() &&
             g->fMasterFxIdentity[i] == FxIdentity(project.masterFx[i]))
@@ -2416,17 +2440,18 @@ std::unique_ptr<Engine::Graph> Engine::BuildGraph(const BuildRequest& req,
 
     // Master bus effect chain (applied to the summed output).
     // Insert state collected alongside, then moved into the atomic arrays once
-    // the final chain length is known (this chain DROPS effects that fail to
-    // build, so its indices don't track project.masterFx).
+    // the final chain length is known. Keep failed inserts as null slots,
+    // like track chains: UI addresses and watches use the model's indices.
     std::vector<char>  masterBypass;
     std::vector<float> masterMix;
     for (const EffectDesc& d : project.masterFx) {
         auto fx = MakeEffect(d, g.fOutputRate);
-        if (!fx) continue;
-        fx->Prepare(g.fOutputRate);
-        fx->SetTempo(project.tempoBPM);
-        SettleLatency(*fx);            // M4.6 pre-roll + re-latch, as above
-        const int lat = fx->LatencySamples();   // fixed once Prepare has run
+        if (fx) {
+            fx->Prepare(g.fOutputRate);
+            fx->SetTempo(project.tempoBPM);
+            SettleLatency(*fx);        // M4.6 pre-roll + re-latch, as above
+        }
+        const int lat = fx ? fx->LatencySamples() : 0;
         g.fMasterFxDelay.emplace_back();
         g.fMasterFxDelay.back().Prepare(lat > 0 ? (size_t)lat : 0);
         masterBypass.push_back(d.bypassed ? 1 : 0);

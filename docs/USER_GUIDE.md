@@ -7,12 +7,14 @@ authoritative key list.
 ## The window
 
 One window: a transport bar across the top, a **track inspector** down the left,
-and the **timeline** filling the rest — with a docked pane along the bottom
-(`J`) for the piano roll and the browsers.
+and the **timeline** filling the rest. The bottom pane (`J`) switches between
+the piano roll and the console. An independent **Samples/Plugins browser**
+(Cmd-B) sits on the right and stays available while editing or mixing.
 
 - **Transport bar** — two rows. Row one: return-to-zero, rewind and
   fast-forward (one bar each), Play, Stop, Record, Loop, Click (the metronome)
-  and Punch, then the zoom pair. Every button shows its own state, and the
+  and Punch. The zoom pair sits beside the timeline's snap selector.
+  Every button shows its own state, and the
   whole row behaves exactly like the keys below the buttons' names. Then the
   large **position display**: click it to cycle bars:beats → min:sec → samples
   → timecode; double-click it to type a position (Enter seeks; anything it
@@ -27,15 +29,17 @@ and the **timeline** filling the rest — with a docked pane along the bottom
   and the track's meter. Right of it: the ruler, the clips and the playhead.
 - **Inspector** — the selected track's input, inserts, sends, output, group,
   automation selectors, pan, fader, record/monitor and mute/solo, in signal
-  order.
+  order. Its signal-flow area scrolls while level and pan stay visible.
+  In a short or narrow workspace the inspector yields space and returns when
+  the window has room again.
 
 Menus: **File** (New, Open, Open Recent, Save, Save As, Import Audio/MIDI,
 Export WAV/Stems/MIDI, Project Settings…, Preferences…, Close, Quit), **Edit**
 (Undo, Redo, Cut/Copy/Paste/Delete, Select All, Duplicate, Insert Silence),
 **Track** (New Audio Track, New MIDI Track, New Bus, Duplicate Track),
-**View** (Mixer, Markers, Master Effects, Monitor Dim/Mono, Inspector,
-Editor & Browsers, Zoom to Fit, Follow Playhead, Marker Lane, Keyboard
-Shortcuts, Sample Browser), **Audio** (Metronome), **Help** (About).
+**View** (Mixer, Docked Mixer, Markers, Master Effects, Monitor Dim/Mono,
+Inspector, Editor & Mixer, Browser, Zoom to Fit, Follow Playhead, Marker Lane,
+Keyboard Shortcuts, Sample Browser), **Audio** (Metronome), **Help** (About).
 
 The keys worth knowing: **Space** plays and stops, **Home** or **Enter**
 returns to zero, **R** records, **L** loops the ruler's loop range, **C**
@@ -133,13 +137,15 @@ pitch-bend and the mod wheel are audible, live and on playback.
   box, and **dB entry** — double-click a fader or its value to type a level.
   A send level takes effect on the next Play (the engine builds its send tables
   with the graph).
-- **The mixer window** is a console: the master strip is pinned to the right
+- **The console** can sit below the timeline or open in its own window. The
+  compact dock uses Inserts and Sends buttons to open their detailed editors.
+  The master strip is pinned to the right
   edge, and anything wider than the window scrolls with the scrollbar (or the
   wheel over empty panel space). The strips follow the arrangement — a track
   added, deleted or reordered shows up at once.
   - Each strip's `In` opens the same input picker the inspector offers,
-    `→Mst`/`→Bus` the same output picker, and `Auto` cycles the track's
-    automation lane mode (the one the timeline's Auto box shows).
+    `Out` the same output picker, and `Auto` cycles the track's automation
+    lane mode, also available in the inspector.
   - Every fader is a dB fader: the whole range from silence to +12 dB is on the
     travel, 0 dB sits at its own tick, and a typed level is never silently
     clamped.
@@ -157,7 +163,9 @@ pitch-bend and the mod wheel are audible, live and on playback.
 - **Inserts:** the inspector's insert slots. Click an empty slot to add a
   built-in effect, a native add-on, or an LV2 plugin; click a filled row to
   edit it (an LV2 plugin with its own interface opens *that*, and it drives the
-  sound while you play). Each insert has a bypass dot and a wet/dry control —
+  sound while you play). The plugin's own meters and analyzer also follow MIDI
+  instrument audio and stopped MIDI audition; enable its FFT/analyzer if the
+  plugin offers a toggle. Each insert has a bypass dot and a wet/dry control —
   the wet/dry slider sounds while you drag it, like every other control in the
   panel. Double-click any control there (knob, parameter row, wet/dry or an EQ
   band handle) to put it back to its default, and hold Shift while dragging for

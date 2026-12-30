@@ -5,6 +5,13 @@
 The first release. Everything below is in it; the project's history before this
 file existed is in `git log` and `docs/ROADMAP.md`.
 
+**Workspace**
+- Independent side browser alongside the MIDI editor; docked or floating console.
+- Clearer transport and track headers, scaled inspector with scrollable signal
+  flow, numeric level/pan readouts and consistent dB faders.
+- Piano-roll ruler and initial note centering; neutral optional dark surfaces,
+  readable native fields and sliders, and layout reflow at larger UI scales.
+
 **Editing**
 - Timeline: clips with drag, move, trim, split, slip-edit and nudge, fades and
   automatic crossfades; multi-select with group move/delete/duplicate;
@@ -66,7 +73,9 @@ file existed is in `git log` and `docs/ROADMAP.md`.
   an LV2 plugin with sidechain inputs gets the engine's key pair.
 - LV2 hosting: insert slots with bypass and wet/dry, a plugin browser, plugin
   state saved into the project, presets from the insert slot, and the plugin's
-  own editor when it ships one — driving the playing insert.
+  own editor when it ships one — driving the playing insert. Native editor
+  FFTs and meters receive live insert audio, including MIDI synth playback and
+  stopped MIDI audition, through bounded feeds that preserve audio-thread safety.
 
 **Export**
 - Mixdown or stems; WAV at 16/24-bit PCM or 32-bit float; FLAC at 16/24-bit;

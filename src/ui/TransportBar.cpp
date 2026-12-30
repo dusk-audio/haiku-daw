@@ -4,6 +4,7 @@
 #include "Widgets.h"   // DrawButton (the shared drawn-button look)
 
 #include <String.h>
+#include <algorithm>
 
 #include <cstdio>
 #include <cstring>
@@ -20,39 +21,31 @@ namespace daw {
 // MainWindow::LayoutTransportBar, which owns every offset that is NOT drawn
 // here.
 static constexpr float kBtnW    = 28.0f;
-static constexpr float kBtnH    = 22.0f;
-static constexpr float kBtnTop  = 6.0f;
+static constexpr float kBtnH    = 26.0f;
+static constexpr float kBtnTop  = 8.0f;
 // Left x of each button, in groups: locate | transport | modes. The 6 px gaps
 // between groups are the only thing separating them, as on a console.
 static constexpr float kBtnX[9] = { 6, 36, 66, 102, 132, 162, 198, 228, 258 };
-static constexpr float kZoomW   = 26.0f;
-static constexpr float kZoomH   = 20.0f;
-static constexpr float kZoomTop = 7.0f;
-static constexpr float kZoomX[2] = { 294.0f, 322.0f };
-
-static constexpr float kLcdL = 356.0f;
-static constexpr float kLcdR = 590.0f;
+static constexpr float kLcdL = 302.0f;
+static constexpr float kLcdR = 542.0f;
 static constexpr float kLcdT = 4.0f;    // the well's top inset
 static constexpr float kLcdB = 4.0f;    // ... and bottom
 
 // Row B's baseline and the left inset the status text starts at.
 static constexpr float kStatusX       = 6.0f;
-static constexpr float kStatusBaseline = 46.0f;
+static constexpr float kStatusBaseline = 52.0f;
 
-static const TransportButton kButtonOrder[11] = {
+static const TransportButton kButtonOrder[9] = {
     TransportButton::Rtz,    TransportButton::Rewind, TransportButton::Forward,
     TransportButton::Play,   TransportButton::Stop,   TransportButton::Rec,
     TransportButton::Loop,   TransportButton::Click,  TransportButton::Punch,
-    TransportButton::ZoomOut, TransportButton::ZoomIn,
 };
 
 BRect ButtonRect(TransportButton which) {
     const int i = (int)which;
     if (i < 0 || i >= (int)TransportButton::Count) return BRect();
     if (which == TransportButton::ZoomOut || which == TransportButton::ZoomIn) {
-        const int k = (which == TransportButton::ZoomOut) ? 0 : 1;
-        return BRect(Themed(kZoomX[k]), Themed(kZoomTop),
-                     Themed(kZoomX[k] + kZoomW), Themed(kZoomTop + kZoomH));
+        return BRect();   // zoom belongs to the arrangement/editor toolbar
     }
     return BRect(Themed(kBtnX[i]), Themed(kBtnTop),
                  Themed(kBtnX[i] + kBtnW), Themed(kBtnTop + kBtnH));
@@ -61,6 +54,24 @@ BRect ButtonRect(TransportButton which) {
 BRect LcdWellRect(float barHeight) {
     return BRect(Themed(kLcdL), Themed(kLcdT), Themed(kLcdR),
                  barHeight - Themed(kLcdB));
+}
+
+BRect TransportBar::ControlRect(TransportButton which) const {
+    if (which == TransportButton::ZoomOut || which == TransportButton::ZoomIn)
+        return BRect();
+    if (Bounds().Width() >= Themed(620.0f)) return ButtonRect(which);
+    const int i = (int)which;
+    if (i < 3 || i > 8) return BRect();
+    const float x = Themed(8 + (i - 3) * 34 + (i >= 6 ? 8 : 0));
+    return BRect(x, Themed(kBtnTop), x + Themed(kBtnW),
+                 Themed(kBtnTop + kBtnH));
+}
+
+BRect TransportBar::TimeWellRect() const {
+    const float left = Themed(Bounds().Width() < Themed(620) ? 226 : kLcdL);
+    const float right = std::min(Themed(kLcdR), Bounds().right - Themed(142));
+    return BRect(left, Themed(kLcdT), right,
+                 Themed(kDesignTransportH) - Themed(kLcdB));
 }
 
 // --- the big position display ----------------------------------------------
@@ -211,7 +222,10 @@ void TransportTimeView::Draw(BRect) {
     float tw = StringWidth(shown.c_str());
     float x = textL + (textR - textL - tw) * 0.5f;
     if (x < textL) x = textL;
-    DrawString(shown.c_str(), BPoint(x, b.top + Themed(26.0f)));
+    BString position(shown.c_str());
+    TruncateString(&position, B_TRUNCATE_MIDDLE, std::max(0.0f, textR - textL));
+    x = textL + std::max(0.0f, (textR - textL - StringWidth(position.String())) * 0.5f);
+    DrawString(position.String(), BPoint(x, b.top + Themed(26.0f)));
 
     // The readout line (tempo/meter/DSP/xrun), set by the window.
     if (!fInfo.empty()) {
@@ -238,6 +252,15 @@ TransportBar::TransportBar(BRect frame, BMessenger target,
 
 void TransportBar::ApplyTheme() {
     SetViewColor(ColChrome());
+    BFont font = ThemeFont(); SetFont(&font);
+    SetExplicitMinSize(BSize(0, Themed(kDesignTransportH)));
+    SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Themed(kDesignTransportH)));
+    if (fTime) {
+        const BRect well = TimeWellRect();
+        fTime->MoveTo(well.LeftTop());
+        fTime->ResizeTo(well.Width(), well.Height());
+    }
+    InvalidateLayout();
 }
 
 void TransportBar::GetPreferredSize(float* width, float* height) {
@@ -363,13 +386,14 @@ void TransportBar::Draw(BRect) {
     if (!fStatus.empty()) {
         SetHighColor(ColTextDim());
         BString s(fStatus.c_str());
-        TruncateString(&s, B_TRUNCATE_END, Themed(kLcdL) - Themed(kStatusX)
+        TruncateString(&s, B_TRUNCATE_END, TimeWellRect().left - Themed(kStatusX)
                                            - Themed(8.0f));
         DrawString(s.String(), BPoint(Themed(kStatusX), Themed(kStatusBaseline)));
     }
 
     for (TransportButton which : kButtonOrder) {
-        const BRect r = ButtonRect(which);
+        const BRect r = ControlRect(which);
+        if (!r.IsValid()) continue;
         if (which == TransportButton::ZoomOut || which == TransportButton::ZoomIn) {
             DrawButton(this, r, "", false, ColChromeHi());
             SetHighColor(ColGrid());
@@ -402,7 +426,7 @@ void TransportBar::FrameResized(float width, float height) {
     // edge -- was left outside the window, invisible, until the next window
     // resize. Found by the M3.3 screenshot pass.
     if (fTime) {
-        const BRect well = LcdWellRect(height);
+        const BRect well = TimeWellRect();
         fTime->MoveTo(well.left, well.top);
         fTime->ResizeTo(well.Width(), well.Height());
     }
@@ -411,7 +435,7 @@ void TransportBar::FrameResized(float width, float height) {
 
 TransportButton TransportBar::ButtonAt(BPoint where) const {
     for (TransportButton which : kButtonOrder)
-        if (ButtonRect(which).Contains(where)) return which;
+        if (ControlRect(which).IsValid() && ControlRect(which).Contains(where)) return which;
     return TransportButton::Count;
 }
 

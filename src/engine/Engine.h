@@ -51,6 +51,7 @@
 #pragma once
 
 #include "GraphSwap.h"
+#include "../plugin/FxAudioFeed.h"
 #include "RingBuffer.h"
 #include "AudioFormats.h"   // OpenAudioSource (WAV / AIFF / FLAC / Ogg)
 #include "Resampler.h"
@@ -669,8 +670,8 @@ public:
         std::vector<uint64_t>                     fMasterFxIdentity;   // parallel
         std::vector<uint64_t>                     fMasterFxStateHash;  // parallel
         // Master-chain insert state, same shape and rules as Bus::fxBypass/
-        // fxMix/fxDryDelay above. Note fMasterFx DROPS effects that fail to
-        // build, so these are parallel to fMasterFx, not to project.masterFx.
+        // fxMix/fxDryDelay above. Missing effects keep null slots, so these
+        // arrays remain index-aligned with project.masterFx.
         std::unique_ptr<std::atomic<bool>[]>      fMasterFxBypass;
         std::unique_ptr<std::atomic<float>[]>     fMasterFxMix;
         std::vector<FrameDelay>                   fMasterFxDelay;
@@ -984,6 +985,7 @@ public:
     static constexpr int kWatchSlots = 4;
     void SetFxWatch(int slot, TrackId track, bool master, int fxIndex) {
         if (slot < 0 || slot >= kWatchSlots) return;
+        if (fxIndex < 0) fWatchAudio[slot].Stop();
         // Forget what was published: a NEW watched insert whose values happen to
         // match the old one's would otherwise change nothing and never publish,
         // leaving the freshly opened editor with no frame at all.
@@ -1000,6 +1002,19 @@ public:
     // native editor open). Returns immediately while the audio callback runs --
     // then the block publishes on its own, and this must not race it.
     void PublishFxWatchNow();
+
+    // The same insert address, with a session epoch and plugin identity so a
+    // queued block or an old graph cannot feed an editor that has moved.
+    // Queues are engine-owned, preallocated, and never hold plugin pointers.
+    void SetFxAudioWatch(int slot, TrackId track, bool master, int fxIndex,
+                         uint64_t identity, uint64_t epoch) {
+        if (slot < 0 || slot >= kWatchSlots) return;
+        fWatchAudio[slot].Configure(master ? kInvalidTrackId : track, master,
+                                    fxIndex, identity, epoch);
+    }
+    bool WatchedFxAudio(int slot, FxAudioBlock& block) {
+        return slot >= 0 && slot < kWatchSlots && fWatchAudio[slot].Pop(block);
+    }
 
     static constexpr int kWatchMax = 64;
     // One watched insert's parameter values as of the last audio block. Written
@@ -1340,6 +1355,12 @@ private:
     // the audio).
     void FillBuffer(float* out, size_t frames);
 
+    // RT-only: exact pre-insert audio, including previous effects and the
+    // aligned external key. No allocation, locks, or window messages.
+    void CaptureFxAudio(TrackId track, bool master, int fx, uint64_t identity,
+                        IEffect* effect, const float* input, const float* key,
+                        size_t frames, double rate, bool bypassed);
+
     // RT-only tempo push into the graph's effect chains.
     void ApplyTempo(Graph& g, double bpm);
 
@@ -1476,6 +1497,7 @@ private:
     float                 fWatchValues[kWatchSlots][kWatchMax] = {};
     std::atomic<int>      fWatchN[kWatchSlots] {};
     std::atomic<uint32_t> fWatchGen[kWatchSlots] {};   // seqlock (odd = writing)
+    FxAudioWatch         fWatchAudio[kWatchSlots];
 };
 
 } // namespace daw

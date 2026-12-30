@@ -114,7 +114,7 @@ public:
                                                   B_HORIZONTAL);
             be_control_look->DrawLabel(this, Label() != nullptr ? Label() : "",
                                        r, r, base, flags,
-                                       be_control_look->DefaultLabelAlignment(),
+                                       BAlignment(B_ALIGN_CENTER, B_ALIGN_VERTICAL_CENTER),
                                        nullptr);
         }
     }

@@ -311,6 +311,11 @@ add_executable(fx_watch_tests tests/fx_watch_tests.cpp)
 target_link_libraries(fx_watch_tests PRIVATE daw_model)
 add_test(NAME fx_watch_tests COMMAND fx_watch_tests)
 
+# Bounded real-time insert audio -> private plugin editor DSP queues.
+add_executable(fx_audio_feed_tests tests/fx_audio_feed_tests.cpp)
+target_link_libraries(fx_audio_feed_tests PRIVATE daw_model)
+add_test(NAME fx_audio_feed_tests COMMAND fx_audio_feed_tests)
+
 # The real thing against whatever LV2 plugins the machine has: scan, filter,
 # instantiate, process. Skips (and passes) when no hostable plugin is installed.
 if(DAW_LV2_ENABLED)
@@ -757,6 +762,13 @@ if(HAIKU)
         # without this, "the engine could not open an output" would be reported
         # as a pass.
         set_tests_properties(lv2_live_editor_tests PROPERTIES SKIP_RETURN_CODE 77)
+
+        add_executable(lv2_audio_feed_tests tests/lv2_audio_feed_tests.cpp)
+        target_link_libraries(lv2_audio_feed_tests PRIVATE daw_engine daw_lv2)
+        add_dependencies(lv2_audio_feed_tests daw_test_plugins)
+        add_test(NAME lv2_audio_feed_tests COMMAND lv2_audio_feed_tests)
+        set_tests_properties(lv2_audio_feed_tests PROPERTIES
+            SKIP_RETURN_CODE 77 ENVIRONMENT "LV2_PATH=${DAW_LV2_TEST_PATH}")
     endif()
 
     add_executable(play_clip prototypes/play_clip/main.cpp)

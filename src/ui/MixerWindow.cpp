@@ -6,6 +6,9 @@
 #include "../model/types.h"         // kTrackTrimMax (the trim knob's ceiling)
 
 #include <OS.h>          // system_time() — the peak holds' clock
+#include <Cursor.h>
+#include <Region.h>
+#include <LayoutUtils.h>
 #include <Screen.h>
 #include <String.h>
 #include <TextView.h>   // the inline level field's SelectAll
@@ -17,24 +20,21 @@
 
 namespace daw {
 
-// Strip geometry (Logic-style vertical channel strip).
-static constexpr float kStripW  = 96.0f;
+// Design metrics. All drawing and hit geometry is scaled together.
+static constexpr float kStripW  = 128.0f;
 static constexpr float kGap     = 4.0f;
-static constexpr float kPadT    = 6.0f;
 
-// Insert slot list. Rows are tighter than the inspector's (17 px) because a
-// mixer strip is 96 px wide and shares its height with five other sections; the
-// cap is lower for the same reason -- four rows is already 60 px of a strip that
-// still has to fit a pan knob, a fader and four buttons.
-static constexpr float kFxRowH  = 15.0f;
+// The full console shows four insert rows and two send rows; a compact dock
+// opens their existing editors from summary buttons instead.
+static constexpr float kFxRowH  = 20.0f;
 static constexpr int   kMaxFxRows = 4;
 static constexpr float kFxDotW  = 11.0f;
 // Aux sends drawn on the strip (M3.4): two fit before the strip stops reading
 // like a console strip. A longer list goes through the Sends button.
 static constexpr int   kMaxSendRows = 2;
-static constexpr float kSendRowH = 18.0f;
+static constexpr float kSendRowH = 22.0f;
 // The trim knob and its two neighbours (the phase button and the value text).
-static constexpr float kTrimRowH = 24.0f;
+static constexpr float kTrimRowH = 26.0f;
 // The horizontal scroll bar along the bottom of the rack.
 static constexpr float kBarH    = 13.0f;
 // The clip lamp above the stereo meter pair.
@@ -42,6 +42,8 @@ static constexpr float kLampH   = 6.0f;
 
 // All the sub-control rects of one strip, laid out top -> bottom.
 struct StripLayout {
+    bool compact = false;
+    BRect fxTitle, panVal;
     BRect input, fx, sends, out, autob, inst;   // section buttons
     BRect send[2];                              // per-send rows (M3.4)
     BRect sendKnob[2], sendLabel[2], sendVal[2];
@@ -52,73 +54,185 @@ struct StripLayout {
 
 // `fxRows`/`sendRows` are the blocks every strip reserves (see FxRows() and
 // SendRows()), so the sections below them line up across the whole rack.
-static StripLayout LayoutStrip(float x0, float h, int fxRows, int sendRows) {
+static StripLayout LayoutStrip(float x0, float h, int fxRows, int sendRows,
+                               bool compact) {
     StripLayout s;
-    const float L = x0 + 6, R = x0 + kStripW - 6;
-    const float cx = x0 + kStripW * 0.5f;
-    float y = kPadT + 4;
-    auto row = [&](float ht) { BRect r(L, y, R, y + ht); y += ht + 3; return r; };
-    s.input = row(15);
-    // The insert block. Sized so it ends exactly on the last row's bottom edge,
-    // because MouseDown gates on the block before searching the rows: a block
-    // one pixel short would make the last row's bottom pixel unclickable.
-    s.fx    = row(fxRows * kFxRowH - 2.0f);
-    s.sends = row(15);
-    for (int i = 0; i < sendRows; i++) {
-        s.send[i] = row(kSendRowH - 2.0f);
-        // A row is a label, the level knob and the level as text: the knob on
-        // the right half, where a hand expects a level control to be.
-        s.sendLabel[i] = BRect(s.send[i].left, s.send[i].top,
-                               s.send[i].left + 30, s.send[i].bottom);
-        s.sendKnob[i]  = BRect(s.send[i].right - 50, s.send[i].top - 1,
-                               s.send[i].right - 30, s.send[i].bottom + 1);
-        s.sendVal[i]   = BRect(s.send[i].right - 26, s.send[i].top,
-                               s.send[i].right, s.send[i].bottom);
+    s.compact = compact;
+    const float L = x0 + Themed(6), R = x0 + Themed(kStripW - 6);
+    const float cx = x0 + Themed(kStripW * 0.5f);
+    const BRect hidden(0, 0, -1, -1);
+    s.fxTitle = hidden;
+    for (int k = 0; k < kMaxSendRows; k++)
+        s.send[k] = s.sendLabel[k] = s.sendKnob[k] = s.sendVal[k] = hidden;
+    // Identity stays at the top, so it remains visible while mixing.
+    s.name = BRect(L, Themed(compact ? 4 : 6), R, Themed(compact ? 23 : 28));
+    float y = Themed(compact ? 27 : 34);
+    auto row = [&](float ht) {
+        BRect r(L, y, R, y + Themed(ht));
+        y += Themed(ht + 4);
+        return r;
+    };
+    auto split = [&](BRect r, BRect& a, BRect& b) {
+        a = BRect(r.left, r.top, cx - Themed(2), r.bottom);
+        b = BRect(cx + Themed(2), r.top, r.right, r.bottom);
+    };
+    if (compact) {
+        split(row(19), s.input, s.out);
+        split(row(19), s.fx, s.sends);
+        // Two small knobs, with individual numeric readouts. No gain text is
+        // packed into the pan row; the dB field has its own row below the fader.
+        const BRect knobs = row(28);
+        s.trim = knobs;
+        s.trimKnob = BRect(L, knobs.top + Themed(4), L + Themed(24),
+                          knobs.bottom - Themed(4));
+        s.trimVal = BRect(L + Themed(26), knobs.top, cx - Themed(3), knobs.bottom);
+        s.pan = BRect(cx + Themed(1), knobs.top + Themed(4), cx + Themed(25),
+                      knobs.bottom - Themed(4));
+        s.panVal = BRect(cx + Themed(27), knobs.top, R, knobs.bottom);
+        const BRect aux = row(19);
+        s.phase = BRect(L, aux.top, L + Themed(22), aux.bottom);
+        s.autob = BRect(L + Themed(26), aux.top, L + Themed(66), aux.bottom);
+        s.inst = BRect(L + Themed(70), aux.top, R, aux.bottom);
+    } else {
+        s.input = row(20);
+        s.trim = row(kTrimRowH);
+        s.trimKnob = BRect(L, s.trim.top, L + Themed(26), s.trim.bottom);
+        s.trimVal = BRect(L + Themed(30), s.trim.top, R - Themed(28), s.trim.bottom);
+        s.phase = BRect(R - Themed(22), s.trim.top + Themed(3), R,
+                       s.trim.bottom - Themed(3));
+        y += Themed(3);
+        s.fxTitle = row(13);
+        s.fx = row(fxRows * kFxRowH - 2);
+        y += Themed(3);
+        s.sends = row(20);
+        for (int k = 0; k < sendRows; k++) {
+            s.send[k] = row(kSendRowH - 2);
+            s.sendLabel[k] = BRect(L, s.send[k].top, R - Themed(62), s.send[k].bottom);
+            s.sendKnob[k] = BRect(R - Themed(59), s.send[k].top,
+                                  R - Themed(39), s.send[k].bottom);
+            s.sendVal[k] = BRect(R - Themed(35), s.send[k].top, R, s.send[k].bottom);
+        }
+        y += Themed(3);
+        s.out = row(20);
+        split(row(20), s.autob, s.inst);
+        y += Themed(2);
+        const BRect panRow = row(34);
+        s.pan = BRect(L + Themed(14), panRow.top, L + Themed(48), panRow.bottom);
+        s.panVal = BRect(L + Themed(55), panRow.top, R, panRow.bottom);
     }
-    s.out   = row(15);
-    s.autob = row(15);
-    s.inst  = row(15);            // MIDI only
-    y += 4;
-    // Input trim (a knob, unity at 12 o'clock) with its value and the phase
-    // button beside it. They sit above the pan knob: trim, polarity, pan is
-    // the order the signal meets them.
-    s.trim    = row(kTrimRowH);
-    s.trimKnob = BRect(s.trim.left, s.trim.top, s.trim.left + 24, s.trim.bottom);
-    s.trimVal  = BRect(s.trim.left + 27, s.trim.top, s.trim.left + 55,
-                       s.trim.bottom);
-    s.phase    = BRect(s.trim.right - 22, s.trim.top + 1, s.trim.right,
-                       s.trim.bottom - 1);
-    y += 2;
-    s.pan = BRect(cx - 21, y, cx + 21, y + 42); y += 46;
-    s.val = BRect(L, y, R, y + 14); y += 16;
-    // Reserve room for I/R, M/S/G, name; never let the fader invert / zero-out
-    // (guards a div-by-zero in the fader drag on a very short window).
-    const float botTop = std::max(h - 76.0f, y + 20.0f);
-    s.fader = BRect(cx - 30, y, cx - 4, botTop);
+    // The bottom rows are anchored upward, with room for the cap at either
+    // end of its travel. Compact layout's folded lists leave a usable fader
+    // even in a 260-design-pixel dock.
+    y += Themed(4);
+    const float botTop = std::max(y + Themed(12), h - Themed(80));
+    s.fader = BRect(cx - Themed(36), y, cx - Themed(8), botTop);
     // The meter block: the clip lamp over a stereo pair, one bar per channel.
     // Two bars rather than one for the louder channel -- a console strip meter
     // that cannot show which side is hot is not a stereo meter.
-    s.lamp   = BRect(cx + 6, y, cx + 26, y + kLampH);
-    s.meterL = BRect(cx + 6, y + kLampH + 2, cx + 15, botTop);
-    s.meterR = BRect(cx + 17, y + kLampH + 2, cx + 26, botTop);
-    s.meter  = BRect(cx + 6, y, cx + 26, botTop);   // the whole block: the hit box
-    float by = h - 72;
-    s.mon  = BRect(L, by, cx - 2, by + 18);
-    s.arm  = BRect(cx + 2, by, R, by + 18); by += 22;
+    s.lamp   = BRect(cx + Themed(8), y, cx + Themed(30), y + Themed(kLampH));
+    s.meterL = BRect(cx + Themed(8), y + Themed(kLampH + 2), cx + Themed(17), botTop);
+    s.meterR = BRect(cx + Themed(20), y + Themed(kLampH + 2), cx + Themed(29), botTop);
+    s.meter  = BRect(cx + Themed(8), y, cx + Themed(30), botTop);
+    s.val = BRect(L, h - Themed(70), R, h - Themed(52));
+    float by = h - Themed(47);
+    s.mon = BRect(L, by, cx - Themed(2), by + Themed(19));
+    s.arm = BRect(cx + Themed(2), by, R, by + Themed(19));
+    by += Themed(23);
     // Mute, Solo and the solo-group box share the row (M3.4): a solo group is
     // a per-strip choice, and the box says which one the strip is in.
-    s.mute   = BRect(L, by, L + 34, by + 18);
-    s.solo   = BRect(L + 36, by, L + 58, by + 18);
-    s.sgroup = BRect(L + 60, by, R, by + 18);
-    s.name = BRect(x0, h - 24, x0 + kStripW, h - 6);
+    s.mute = BRect(L, by, L + Themed(40), by + Themed(19));
+    s.solo = BRect(L + Themed(44), by, L + Themed(84), by + Themed(19));
+    s.sgroup = BRect(L + Themed(88), by, R, by + Themed(19));
     return s;
 }
 
 // One row inside a strip's insert block. Drawing and hit-testing both come
 // through here so they cannot disagree about where a row is.
 static BRect FxRowRect(const StripLayout& L, int i) {
-    const float top = L.fx.top + i * kFxRowH;
-    return BRect(L.fx.left, top, L.fx.right, top + kFxRowH - 2.0f);
+    if (L.compact) return BRect(0, 0, -1, -1);
+    const float top = L.fx.top + Themed(i * kFxRowH);
+    return BRect(L.fx.left, top, L.fx.right, top + Themed(kFxRowH - 2));
+}
+
+static void DrawFitText(BView* view, BRect r, const char* text,
+                        rgb_color color, bool centered = false) {
+    if (!r.IsValid()) return;
+    BString label(text);
+    view->TruncateString(&label, B_TRUNCATE_END,
+                          std::max(0.0f, r.Width() - Themed(6)));
+    font_height fh;
+    view->GetFontHeight(&fh);
+    const float x = centered ? (r.left + r.right - view->StringWidth(label.String())) * .5f
+                             : r.left + Themed(3);
+    const float y = (r.top + r.bottom - fh.ascent - fh.descent) * .5f + fh.ascent;
+    view->SetHighColor(color);
+    view->DrawString(label.String(), BPoint(x, y));
+}
+
+static void DrawMixerButton(BView* view, BRect r, const char* text,
+                            bool on, rgb_color accent) {
+    BString label(text);
+    view->TruncateString(&label, B_TRUNCATE_END,
+                          std::max(0.0f, r.Width() - Themed(6)));
+    DrawButton(view, r, label.String(), on, accent);
+}
+
+static BRect BypassRect(const StripLayout& L, int slot) {
+    const BRect row = FxRowRect(L, slot);
+    if (!row.IsValid()) return row;
+    return BRect(row.right - Themed(kFxDotW + 4), row.top,
+                 row.right, row.bottom);
+}
+
+static float MixerFloatOr(const BMessage& message, const char* name,
+                           int32 index, float fallback) {
+    // BMessage's typed Find methods zero their output even on failure. Merely
+    // initializing it to unity (or -1 for absent RMS) does not preserve that
+    // default when an older sender omits the field.
+    float value = 0.0f;
+    return message.FindFloat(name, index, &value) == B_OK ? value : fallback;
+}
+
+BRect MixerStripsView::ControlRect(int strip, Control control, int slot) const {
+    if (strip < 0 || strip > (int)fStrips.size()) return BRect(0, 0, -1, -1);
+    const bool master = strip == (int)fStrips.size();
+    const StripLayout L = LayoutStrip(StripX(strip), StripAreaHeight(), FxRows(),
+                                      SendRows(), CompactLayout());
+    if (master && control != Control::Level && control != Control::Fader
+        && control != Control::Clip && control != Control::Name)
+        return BRect(0, 0, -1, -1);
+    switch (control) {
+        case Control::Input: return L.input;
+        case Control::Output: return L.out;
+        case Control::Inserts: return L.fx;
+        case Control::InsertSlot:
+            return slot >= 0 && slot < FxRowsFor(fStrips[(size_t)strip])
+                        ? FxRowRect(L, slot) : BRect(0, 0, -1, -1);
+        case Control::InsertBypass:
+            return slot >= 0 && slot < (int)fStrips[(size_t)strip].fx.size()
+                        && slot < kMaxFxRows - 1
+                        ? BypassRect(L, slot) : BRect(0, 0, -1, -1);
+        case Control::Sends: return L.sends;
+        case Control::SendKnob:
+            return slot >= 0 && slot < SendRowsFor(fStrips[(size_t)strip])
+                        ? L.sendKnob[slot] : BRect(0, 0, -1, -1);
+        case Control::Trim: return L.trimKnob;
+        case Control::Pan: return L.pan;
+        case Control::Level: return L.val;
+        case Control::Fader: return L.fader;
+        case Control::Clip: return L.lamp;
+        case Control::Monitor: return L.mon;
+        case Control::Arm: return L.arm;
+        case Control::Mute: return L.mute;
+        case Control::Solo: return L.solo;
+        case Control::SoloGroup: return L.sgroup;
+        case Control::Automation: return L.autob;
+        case Control::Instrument:
+            return fStrips[(size_t)strip].type == 1 ? L.inst : BRect(0, 0, -1, -1);
+        case Control::Phase: return L.phase;
+        case Control::Name: return L.name;
+    }
+    return BRect(0, 0, -1, -1);
 }
 
 // The trim knob's mapping is the kit-free MeterMath one (M3.4), so the knob's
@@ -169,7 +283,7 @@ void MixerScrollBar::ValueChanged(float newValue) {
 MixerStripsView::MixerStripsView(BRect frame, std::vector<MixerStripInfo> strips,
                                  float masterGain, BMessenger apply)
     : BView(frame, "strips", B_FOLLOW_ALL_SIDES,
-            B_WILL_DRAW | B_FRAME_EVENTS | B_NAVIGABLE),
+            B_WILL_DRAW | B_FRAME_EVENTS | B_NAVIGABLE | B_FULL_UPDATE_ON_RESIZE),
       fStrips(std::move(strips)), fMasterGain(masterGain), fApply(apply) {
     ApplyTheme();
     RecomputeFxRows();
@@ -183,6 +297,38 @@ MixerStripsView::MixerStripsView(BRect frame, std::vector<MixerStripInfo> strips
 
 void MixerStripsView::ApplyTheme() {
     SetViewColor(ColBackground());
+    SetLowColor(ColBackground());
+    BFont font = ThemeFont();
+    SetFont(&font);
+    CancelLevelEntry();
+    LayoutBar();
+    SetScrollX(fScrollX, true);
+    InvalidateLayout();
+    Invalidate();
+}
+
+BSize MixerStripsView::MinSize() {
+    return BLayoutUtils::ComposeSize(ExplicitMinSize(),
+        BSize(Themed(2 * kStripW + 3 * 8 + kGap), Themed(260)));
+}
+
+BSize MixerStripsView::MaxSize() {
+    return BLayoutUtils::ComposeSize(ExplicitMaxSize(),
+                                     BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+}
+
+BSize MixerStripsView::PreferredSize() {
+    return BLayoutUtils::ComposeSize(ExplicitPreferredSize(),
+        BSize(Themed(6 * (kStripW + kGap) + 16), Themed(520)));
+}
+
+float MixerStripsView::StripWidth() const { return Themed(kStripW); }
+
+bool MixerStripsView::CompactLayout() const {
+    // Choose the list layout only when there is room for a useful fader below
+    // the largest insert/send block. All strips use the same choice and rows.
+    const float fullHeight = 392 + (FxRows() - 1) * kFxRowH + SendRows() * 24;
+    return StripAreaHeight() < Themed(fullHeight);
 }
 
 void MixerStripsView::AttachedToWindow() {
@@ -197,17 +343,18 @@ void MixerStripsView::AttachedToWindow() {
 float MixerStripsView::BarThickness() const { return Themed(kBarH); }
 
 float MixerStripsView::StripAreaHeight() const {
-    return std::max(60.0f, Bounds().Height() - BarThickness() - 2.0f);
+    return std::max(Themed(240), Bounds().Height() - BarThickness() - Themed(2));
 }
 
 void MixerStripsView::LayoutBar() {
     if (fHBar == nullptr) return;
     const float b = BarThickness();
-    fHBar->MoveTo(1.0f, Bounds().bottom - b + 1.0f);
-    fHBar->ResizeTo(std::max(1.0f, Bounds().Width() - 2.0f), b - 1.0f);
+    fHBar->MoveTo(Themed(1), Bounds().bottom - b + Themed(1));
+    fHBar->ResizeTo(std::max(Themed(1), Bounds().Width() - Themed(2)), b - Themed(1));
 }
 
 void MixerStripsView::FrameResized(float, float) {
+    CancelLevelEntry();
     LayoutBar();
     SetScrollX(fScrollX, true);   // the range changed with the width
     Invalidate();
@@ -219,7 +366,7 @@ float MixerStripsView::StripX(int i) const {
     // drawing, hit-testing, the level field, the drag maths -- asks for a
     // strip's left edge through here, so this is the one place that has to know.
     if (i == (int)fStrips.size()) return MasterX();
-    return 8.0f + i * (kStripW + kGap) - fScrollX;
+    return Themed(8 + i * (kStripW + kGap)) - fScrollX;
 }
 
 // The master does NOT scroll: it is pinned to the view's right edge, outside the
@@ -227,16 +374,16 @@ float MixerStripsView::StripX(int i) const {
 // StripX(fStrips.size()), the far right end of the rack, which on a screen
 // narrower than the console put the master fader and meter off-window.
 float MixerStripsView::MasterX() const {
-    return std::max(8.0f, Bounds().right - 8.0f - kStripW);
+    return std::max(Themed(8), Bounds().right - Themed(8 + kStripW));
 }
 
 float MixerStripsView::ContentWidth() const {
-    return 8.0f + (float)fStrips.size() * (kStripW + kGap) + 8.0f;
+    return Themed((float)fStrips.size() * (kStripW + kGap));
 }
 
 // How far the rack can pan: everything left of the master's own column.
 float MixerStripsView::MaxScroll() const {
-    const float visible = MasterX() - kGap - 8.0f;
+    const float visible = std::max(0.0f, MasterX() - Themed(kGap + 8));
     const float max = ContentWidth() - visible;
     return max > 0.0f ? max : 0.0f;
 }
@@ -260,7 +407,8 @@ void MixerStripsView::SetScrollX(float x, bool moveBar) {
     if (moveBar && fHBar != nullptr) {
         fHBar->SetRange(0.0f, std::max(1.0f, max));
         fHBar->SetProportion(max > 0.0f
-                                 ? (MasterX() - kGap - 8.0f) / ContentWidth()
+                                 ? std::clamp((MasterX() - Themed(kGap + 8))
+                                                  / ContentWidth(), 0.0f, 1.0f)
                                  : 1.0f);
         if (moved) fHBar->SetValue(fScrollX);
     }
@@ -270,29 +418,41 @@ void MixerStripsView::SetScrollX(float x, bool moveBar) {
 void MixerStripsView::SetPeaks(
         const std::map<uint64, std::pair<float, float>>& peaks,
         float masterL, float masterR, float masterRmsL, float masterRmsR) {
+    const bool shown = !IsHidden() && (Window() == nullptr || !Window()->IsHidden());
+    auto visible = [&](int strip) {
+        const float x = StripX(strip);
+        return x + StripWidth() >= 0 && x <= MasterX() - Themed(kGap);
+    };
+    const int64_t now = system_time();
+    auto updateMeter = [&](MeterState& meter, float l, float r) {
+        const float oldL = meter.holdL.Frac(), oldR = meter.holdR.Frac();
+        const bool clipL = meter.clipL.Clipped(), clipR = meter.clipR.Clipped();
+        meter.holdL.Update(LinToFrac(l), now);
+        meter.holdR.Update(LinToFrac(r), now);
+        meter.clipL.Latch(ReachesClipLevel(l));
+        meter.clipR.Latch(ReachesClipLevel(r));
+        return oldL != meter.holdL.Frac() || oldR != meter.holdR.Frac()
+            || clipL != meter.clipL.Clipped() || clipR != meter.clipR.Clipped();
+    };
+    // The audio poll runs even when the floating console is hidden. Maintain
+    // its holds/latches, but don't schedule paints for an invisible rack or
+    // unchanged silence. A meter tick redraws meters, never static labels.
+    for (size_t i = 0; i < fStrips.size(); i++) {
+        const MixerStripInfo& s = fStrips[i];
+        std::pair<float, float> current{0, 0}, previous{0, 0};
+        if (auto it = peaks.find(s.trackId); it != peaks.end()) current = it->second;
+        if (auto it = fPeaks.find(s.trackId); it != fPeaks.end()) previous = it->second;
+        const bool changed = updateMeter(fMeter[s.trackId], current.first, current.second);
+        if (shown && visible((int)i) && (changed || current != previous))
+            Invalidate(MeterPaintRect((int)i));
+    }
     fPeaks = peaks;
+    const bool masterChanged = updateMeter(fMasterMeter, masterL, masterR)
+                            || masterL != fMasterL || masterR != fMasterR
+                            || masterRmsL != fMasterRmsL || masterRmsR != fMasterRmsR;
     fMasterL = masterL; fMasterR = masterR;
     fMasterRmsL = masterRmsL; fMasterRmsR = masterRmsR;
-    // The holds and the lamps move HERE, once per meter tick, not per Draw: a
-    // hold is a time-based state machine (PeakHold), and driving it from a
-    // repaint would make it decay at whatever rate the window happened to draw.
-    const int64_t now = system_time();
-    for (const MixerStripInfo& s : fStrips) {
-        MeterState& m = fMeter[s.trackId];
-        float l = 0.0f, r = 0.0f;
-        if (auto it = fPeaks.find(s.trackId); it != fPeaks.end()) {
-            l = it->second.first; r = it->second.second;
-        }
-        m.holdL.Update(LinToFrac(l), now);
-        m.holdR.Update(LinToFrac(r), now);
-        m.clipL.Latch(ReachesClipLevel(l));
-        m.clipR.Latch(ReachesClipLevel(r));
-    }
-    fMasterMeter.holdL.Update(LinToFrac(masterL), now);
-    fMasterMeter.holdR.Update(LinToFrac(masterR), now);
-    fMasterMeter.clipL.Latch(ReachesClipLevel(masterL));
-    fMasterMeter.clipR.Latch(ReachesClipLevel(masterR));
-    Invalidate();
+    if (shown && masterChanged) Invalidate(MeterPaintRect((int)fStrips.size()));
 }
 
 // The wheel adjusts the control under the pointer and pans the rack only from
@@ -303,7 +463,7 @@ bool MixerStripsView::WheelAdjust(BPoint where, float dy) {
     if (i < 0) return false;
     const bool master = (i == (int)fStrips.size());
     const StripLayout L = LayoutStrip(StripX(i), StripAreaHeight(), FxRows(),
-                                      SendRows());
+                                      SendRows(), CompactLayout());
     const bool fine = (modifiers() & B_SHIFT_KEY) != 0;
     if (L.fader.Contains(where)) {
         NudgeStripGain(i, -dy * (fine ? 0.1f : 0.5f));
@@ -311,14 +471,14 @@ bool MixerStripsView::WheelAdjust(BPoint where, float dy) {
     }
     if (master) return false;
     MixerStripInfo& s = fStrips[i];
-    if (L.pan.Contains(where)) {
+    if (L.pan.Contains(where) || L.panVal.Contains(where)) {
         float p = s.pan + -dy * (fine ? 0.005f : 0.02f);
         if (p < -1.0f) p = -1.0f; if (p > 1.0f) p = 1.0f;
         s.pan = p;
         ApplyStrip(i); Invalidate();
         return true;
     }
-    if (L.trimKnob.Contains(where)) {
+    if (L.trimKnob.Contains(where) || L.trimVal.Contains(where)) {
         const float knob = TrimToKnob(s.trim) + -dy * (fine ? 0.01f : 0.05f);
         s.trim = KnobToTrim(knob);
         ApplyStrip(i); Invalidate();
@@ -366,237 +526,246 @@ void MixerStripsView::NudgeStripGain(int i, float deltaDb) {
 void MixerStripsView::DrawStrip(int i, const MixerStripInfo* info, float gain,
                                 float peakL, float peakR, bool master) {
     const float x0 = StripX(i);
-    const float h  = StripAreaHeight();
-    BRect strip(x0, 2, x0 + kStripW, h - 4);
-    const StripLayout L = LayoutStrip(x0, h, FxRows(), SendRows());
-    const int  type = info ? info->type : 0;
-    // The master's own tone: an accent mixed towards the text colour, not a
-    // literal gold -- in System mode a hand-picked RGB reads as a foreign
-    // rectangle inside a light panel (UI_GUIDELINES §5).
-    const rgb_color accent = master ? MixColor(ColAccent(), ColText(), 0.35f)
-                           : type == 1 ? ColMidiAccent() : ColAudioAccent();
-    const rgb_color tc = master ? MixColor(ColAccent(), ColTextDim(), 0.5f)
-                       : (info ? TrackColor(info->colorIndex) : ColAccent());
-
+    const float h = StripAreaHeight();
+    BRect strip(x0, Themed(2), x0 + StripWidth(), h - Themed(2));
+    const StripLayout L = LayoutStrip(x0, h, FxRows(), SendRows(), CompactLayout());
+    const int type = info ? info->type : 0;
+    const rgb_color accent = master ? PanelAccent(ColAccent())
+                           : type == 1 ? PanelAccent(ColMidiAccent())
+                                       : PanelAccent(ColAudioAccent());
+    const rgb_color tc = info ? TrackColor(info->colorIndex) : ColAccent();
+    BFont font = ThemeFont();
+    BFont small = font;
+    small.SetSize(std::max(Themed(9), font.Size() - Themed(2)));
+    BFont bold = ThemeFontBold();
+    SetFont(&font);
     SetHighColor(ColHeader());
     FillRect(strip);
-
-    // Section buttons (track strips only).
-    if (info) {
-        char b[24];
-        // The lamp says whether an input is routed; the button is ALWAYS live --
-        // it opens the input picker, which is where an unrouted track gets one.
-        // (It used to draw as a disabled "—" and swallow the click.)
-        DrawButton(this, L.input, "In", info->hasInput, ColMon());
-
-        // --- Insert slots ---------------------------------------------------
-        // Same shape as the inspector's list, narrower: a row per insert with
-        // its name and a bypass dot, a trailing empty row to add into, and an
-        // overflow row when the chain outgrows the block.
-        const int nfx  = (int)info->fx.size();
-        const int rows = FxRowsFor(*info);
-        for (int r = 0; r < rows; r++) {
-            const BRect rr = FxRowRect(L, r);
-            const bool overflow = nfx >= kMaxFxRows && r == kMaxFxRows - 1;
-            const bool empty    = !overflow && r >= nfx;
-
-            SetHighColor(ColHeaderHi());
-            FillRect(rr);
-            SetHighColor(ColGrid());
-            StrokeRect(rr);
-
-            if (overflow) {
-                std::snprintf(b, sizeof(b), "+%d more", nfx - (kMaxFxRows - 1));
-                SetHighColor(ColTextDim());
-                DrawString(b, BPoint(rr.left + 4, rr.bottom - 4));
-                continue;
-            }
-            if (empty) {
-                SetHighColor(ColTextDim());
-                DrawString("+ Add", BPoint(rr.left + 4, rr.bottom - 4));
-                continue;
-            }
-
-            const MixerInsertInfo& ins = info->fx[(size_t)r];
-            SetHighColor(ins.bypassed ? ColTextDim() : ColText());
-            BString nm(ins.name.c_str());
-            TruncateString(&nm, B_TRUNCATE_END, rr.Width() - kFxDotW - 8.0f);
-            DrawString(nm.String(), BPoint(rr.left + 4, rr.bottom - 4));
-
-            BRect dot(rr.right - kFxDotW - 2, rr.top + 3,
-                      rr.right - 4, rr.top + 3 + (kFxDotW - 5));
-            if (ins.bypassed) {
-                SetHighColor(ColTextDim());
-                StrokeEllipse(dot);
-            } else {
-                SetHighColor(accent);
-                FillEllipse(dot);
-            }
-        }
-        // The row the dragged insert will OCCUPY, framed -- the inspector's
-        // convention, and for the same reason: the drop target is the row under
-        // the pointer, so it names a slot rather than a gap between slots.
-        if (fDrag == Drag::FxSlot && fDragStrip == i
-            && fDragFxTo >= 0 && fDragFxTo < rows) {
-            SetHighColor(accent);
-            StrokeRect(FxRowRect(L, fDragFxTo));
-        }
-
-        // The sends button names how many the track has; the rows under it are
-        // the levels themselves (M3.4). "+N" says the rest are in the editor.
-        const int nsend = (int)info->sends.size();
-        if (nsend > kMaxSendRows)
-            std::snprintf(b, sizeof(b), "Snd +%d", nsend - kMaxSendRows);
-        else
-            std::snprintf(b, sizeof(b), "Snd %d", nsend);
-        DrawButton(this, L.sends, b, nsend > 0, accent);
-        for (int k = 0; k < SendRows(); k++) {
-            if (k >= nsend) continue;         // the block is reserved, not drawn
-            const MixerSendInfo& send = info->sends[(size_t)k];
-            SetHighColor(ColTextDim());
-            BString nm(send.label.c_str());
-            TruncateString(&nm, B_TRUNCATE_END,
-                           L.sendLabel[k].Width() - 2.0f);
-            DrawString(nm.String(), BPoint(L.sendLabel[k].left + 2,
-                                           L.sendLabel[k].bottom - 4));
-            // The level knob: 0 .. 1.5 mapped to the knob's own sweep with
-            // unity at the top end (a send is rarely meant to exceed unity).
-            float v = send.level / 1.5f;
-            if (v > 1.0f) v = 1.0f;
-            if (!(v >= 0.0f)) v = 0.0f;
-            DrawKnob(this, L.sendKnob[k], v * 2.0f - 1.0f, accent, false);
-            std::snprintf(b, sizeof(b), "%.2f", send.level);
-            SetHighColor(ColTextDim());
-            DrawString(b, BPoint(L.sendVal[k].left, L.sendVal[k].bottom - 4));
-        }
-        // The output: the lamp says whether it leaves for a bus or the master,
-        // the button always opens the picker (see the In button above).
-        std::snprintf(b, sizeof(b), "\xE2\x86\x92%s", info->outLabel.c_str());
-        DrawButton(this, L.out, b, info->outLabel != "Mst", ColAudioAccent());
-        // The automation-lane mode this track is in (0 = Off). Named "Auto"
-        // rather than "Read": there is no read on/off state to switch -- this
-        // engine always reads automation -- so the button drives the one
-        // automation mode a track has, the timeline's lane mode. It used to be
-        // a "Read" button that was never lit and never answered a click.
-        DrawButton(this, L.autob, "Auto", info->autoMode != 0, ColMidiAccent());
-        if (type == 1) DrawButton(this, L.inst, "Inst", true, ColMidiAccent());
-
-        // Input trim (unity at 12 o'clock), its value in dB, and the phase
-        // button beside it (M3.4).
-        DrawKnob(this, L.trimKnob, TrimToKnob(info->trim), accent);
-        {
-            const float d = info->trim > 1e-4f
-                          ? 20.0f * std::log10(info->trim) : -80.0f;
-            if (std::fabs(d) < 0.05f)
-                std::snprintf(b, sizeof(b), "--");
-            else if (d <= -80.0f)
-                std::snprintf(b, sizeof(b), "-inf");
-            else
-                std::snprintf(b, sizeof(b), "%+.1f", d);
-            SetHighColor(ColTextDim());
-            BString tv(b);
-            TruncateString(&tv, B_TRUNCATE_END, L.trimVal.Width() - 2.0f);
-            DrawString(tv.String(), BPoint(L.trimVal.left,
-                                           L.trimVal.bottom - 6));
-        }
-        DrawButton(this, L.phase, "\xC3\x98", info->phaseInvert,
-                   ColRec());   // the polarity lamp reads as the record red
-
-        // Pan knob + value readout.
-        DrawKnob(this, L.pan, info->pan, accent);
-        char pv[24];
-        const float d = gain > 1e-4f ? 20.0f * std::log10(gain) : -80.0f;
-        std::snprintf(pv, sizeof(pv), "%+.0f  %.1fdB",
-                      info->pan * 50.0f, d <= -80.0f ? -99.9f : d);
-        SetHighColor(ColLcd());  FillRect(L.val);
-        SetHighColor(ColLcdText());
-        DrawString(pv, BPoint(L.val.left + 3, L.val.bottom - 3));
-    }
-
-    // Fader + meter. The fader's law is the dB one (MeterMath's
-    // FaderFracToGain), so the whole of the level field's advertised range is on
-    // the travel and 0 dB sits where the scale says; the meter is the shared
-    // dB-scaled bar (M3.3), one bar per channel, with the ticks beside it.
-    DrawFader(this, L.fader, GainToFaderFrac(gain), FaderUnityFrac());
-    const MeterState& ms = master ? fMasterMeter
-                                  : fMeter[fStrips[(size_t)i].trackId];
-    const float mRmsL = master ? fMasterRmsL : -1.0f;
-    const float mRmsR = master ? fMasterRmsR : -1.0f;
-    DrawMeterBar(this, L.meterL, peakL, false, mRmsL, ms.holdL.Frac());
-    DrawMeterBar(this, L.meterR, peakR, false, mRmsR, ms.holdR.Frac());
-    DrawClipLamp(this, L.lamp, ms.clipL.Clipped() || ms.clipR.Clipped());
-    SetHighColor(ColTextDim());
-    for (int t = 0; t < kMeterTickCount; t++) {
-        const float yy = L.meterR.bottom
-                       - L.meterR.Height() * DbToFrac(kMeterTicksDb[t]);
-        if (yy < L.meterR.top || yy > L.meterR.bottom) continue;
-        StrokeLine(BPoint(L.meterR.right + 2, yy), BPoint(L.meterR.right + 5, yy));
-    }
-
-    // Input-monitor / Record / Mute / Solo / Solo-group (track strips only).
-    if (info) {
-        DrawButton(this, L.mon,  "I", info->inputMonitor, ColMon());
-        DrawButton(this, L.arm,  "R", info->armed,        ColRec());
-        DrawButton(this, L.mute, "M", info->muted,        ColMute());
-        DrawButton(this, L.solo, "S", info->soloed,       ColSolo());
-        // The solo group (M3.4): "G" alone means none, "G2" the group's id.
-        char g[8];
-        if (info->soloGroup > 0) std::snprintf(g, sizeof(g), "G%d", info->soloGroup);
-        else                     std::snprintf(g, sizeof(g), "G");
-        DrawButton(this, L.sgroup, g, info->soloGroup > 0, ColSolo());
-    } else {
-        char db[16];
-        if (gain <= 1e-4f) std::snprintf(db, sizeof(db), "-inf");
-        else               std::snprintf(db, sizeof(db), "%+.1f dB", 20.0f * std::log10(gain));
-        SetHighColor(ColText());
-        DrawString(db, BPoint(L.mon.left, L.mute.bottom - 2));
-    }
-
-    // Colored name label along the bottom (Logic channel-strip signature).
-    SetHighColor(tc);
-    FillRect(L.name);
-    SetHighColor(LabelOn(tc));   // the theme's rule: whichever of the two reads
-    // TRUNCATED to its own bar: a long name used to print straight over the
-    // next strip, in the contrast colour, in a view that truncates everything
-    // else it draws (UI_GUIDELINES §3, "Text fits").
-    BString name(info ? info->name.c_str() : "Master");
-    TruncateString(&name, B_TRUNCATE_END, L.name.Width() - 8.0f);
-    DrawString(name.String(), BPoint(L.name.left + 5, L.name.bottom - 6));
-
     SetHighColor(ColGrid());
     StrokeRect(strip);
-    // The keyboard's current strip (package 52): a focus frame, so Left/Right
-    // and Up/Down have a visible subject before the first move changes anything.
+
+    // Track identity is calm panel text, with its colour carried by one strip.
+    // It does not turn an entire bank of names into a wall of saturated boxes.
+    SetHighColor(ColChromeHi());
+    FillRect(L.name);
+    SetHighColor(tc);
+    FillRect(BRect(L.name.left, L.name.top, L.name.left + Themed(3), L.name.bottom));
+    SetFont(&bold);
+    DrawFitText(this, L.name.InsetByCopy(Themed(4), 0),
+                info ? info->name.c_str() : "Master", ColText());
+    SetFont(&small);
+
+    if (info) {
+        const std::string input = info->inputLabel.empty()
+                                ? (info->hasInput ? "Routed" : "None")
+                                : info->inputLabel;
+        const std::string inText = (L.compact ? "In " : "Input: ") + input;
+        DrawMixerButton(this, L.input, inText.c_str(), info->hasInput, ColMon());
+
+        char text[64];
+        const int nfx = (int)info->fx.size();
+        const int rows = FxRowsFor(*info);
+        if (L.compact) {
+            std::snprintf(text, sizeof(text), "Inserts %d", nfx);
+            DrawMixerButton(this, L.fx, text, false, accent);
+        } else {
+            std::snprintf(text, sizeof(text), "INSERTS  %d", nfx);
+            DrawFitText(this, L.fxTitle, text, ColTextDim());
+            for (int r = 0; r < rows; r++) {
+                const BRect rr = FxRowRect(L, r);
+                const bool overflow = nfx >= kMaxFxRows && r == kMaxFxRows - 1;
+                const bool empty = !overflow && r >= nfx;
+                SetHighColor(ColLcd());
+                FillRect(rr);
+                SetHighColor(ColGrid());
+                StrokeRect(rr);
+                if (overflow) {
+                    std::snprintf(text, sizeof(text), "+%d more inserts", nfx - (kMaxFxRows - 1));
+                    DrawFitText(this, rr, text, ColTextDim());
+                    continue;
+                }
+                if (empty) {
+                    DrawFitText(this, rr, "+ Add effect", ColTextDim());
+                    continue;
+                }
+                const MixerInsertInfo& ins = info->fx[(size_t)r];
+                BRect label(rr.left, rr.top, rr.right - Themed(kFxDotW + 5), rr.bottom);
+                DrawFitText(this, label, ins.name.c_str(),
+                            ins.bypassed ? ColTextDim() : ColText());
+                const BRect dot = BypassRect(L, r).InsetByCopy(Themed(4), Themed(6));
+                SetHighColor(ins.bypassed ? ColTextDim() : accent);
+                if (ins.bypassed) StrokeEllipse(dot);
+                else FillEllipse(dot);
+            }
+            if (fDrag == Drag::FxSlot && fDragStrip == i
+                && fDragFxTo >= 0 && fDragFxTo < rows) {
+                SetHighColor(accent);
+                StrokeRect(FxRowRect(L, fDragFxTo));
+            }
+        }
+
+        const int nsend = (int)info->sends.size();
+        std::snprintf(text, sizeof(text), "Sends %d", nsend);
+        DrawMixerButton(this, L.sends, text, false, accent);
+        if (!L.compact) {
+            for (int k = 0; k < SendRows() && k < nsend; k++) {
+                const MixerSendInfo& send = info->sends[(size_t)k];
+                DrawFitText(this, L.sendLabel[k], send.label.c_str(), ColText());
+                const float frac = std::clamp(send.level / 1.5f, 0.0f, 1.0f);
+                DrawKnob(this, L.sendKnob[k], frac * 2 - 1, accent, false);
+                const float db = GainToDb(send.level);
+                if (db <= -80) std::snprintf(text, sizeof(text), "-inf");
+                else std::snprintf(text, sizeof(text), "%+.1f", db);
+                DrawFitText(this, L.sendVal[k], text, ColTextDim(), true);
+            }
+        }
+        const bool outMaster = info->outLabel.empty() || info->outLabel == "Mst"
+                            || info->outLabel == "Master";
+        const std::string out = outMaster ? "Master" : info->outLabel;
+        const std::string outText = (L.compact ? "Out " : "Out: ") + out;
+        DrawMixerButton(this, L.out, outText.c_str(), false, accent);
+        DrawMixerButton(this, L.autob, "Auto", info->autoMode != 0, ColMidiAccent());
+        if (type == 1)
+            DrawMixerButton(this, L.inst, L.compact ? "Inst" : "Instrument", true, ColMidiAccent());
+        DrawKnob(this, L.trimKnob, TrimToKnob(info->trim), accent);
+        DrawMixerButton(this, L.phase, "Ø", info->phaseInvert, ColRec());
+        const float trimDb = GainToDb(info->trim);
+        if (trimDb <= -80) std::snprintf(text, sizeof(text), "-inf");
+        else std::snprintf(text, sizeof(text), "%+.1f", trimDb);
+        const float titleH = Themed(12);
+        BRect title = L.trimVal; title.bottom = title.top + titleH;
+        BRect value = L.trimVal; value.top = title.bottom;
+        DrawFitText(this, title, "Trim", ColTextDim(), true);
+        DrawFitText(this, value, text, ColText(), true);
+        DrawKnob(this, L.pan, info->pan, accent);
+        const int pan = (int)std::round(std::fabs(info->pan) * 100);
+        if (pan == 0) std::snprintf(text, sizeof(text), "C");
+        else std::snprintf(text, sizeof(text), "%c%d", info->pan < 0 ? 'L' : 'R', pan);
+        title = L.panVal; title.bottom = title.top + titleH;
+        value = L.panVal; value.top = title.bottom;
+        DrawFitText(this, title, "Pan", ColTextDim(), true);
+        DrawFitText(this, value, text, ColText(), true);
+    } else {
+        // The master still shares the bank's fader baseline; the space above
+        // it names its destination and meter instead of implying dead controls.
+        DrawFitText(this, L.compact ? L.input | L.out : L.input,
+                    "MASTER OUTPUT", ColTextDim(), true);
+        DrawFitText(this, L.pan | L.panVal, "Stereo", ColTextDim(), true);
+    }
+
+    DrawFader(this, L.fader, GainToFaderFrac(gain), FaderUnityFrac());
+    DrawStripMeters(i, peakL, peakR, master);
+    // A dedicated level readout is the exact value a double-click edits.
+    char db[32];
+    if (gain <= 1e-4f) std::snprintf(db, sizeof(db), "-inf dB");
+    else std::snprintf(db, sizeof(db), "%+.1f dB", GainToDb(gain));
+    SetHighColor(ColLcd());
+    FillRect(L.val);
+    DrawFitText(this, L.val, db, ColLcdText(), true);
+    SetFont(&font);
+    if (info) {
+        DrawMixerButton(this, L.mon, "I", info->inputMonitor, ColMon());
+        DrawMixerButton(this, L.arm, "R", info->armed, ColRec());
+        DrawMixerButton(this, L.mute, "M", info->muted, ColMute());
+        DrawMixerButton(this, L.solo, "S", info->soloed, ColSolo());
+        char group[12];
+        if (info->soloGroup > 0) std::snprintf(group, sizeof(group), "G%d", info->soloGroup);
+        else std::snprintf(group, sizeof(group), "G");
+        SetFont(&small);
+        DrawMixerButton(this, L.sgroup, group, info->soloGroup > 0, ColSolo());
+    } else {
+        DrawFitText(this, L.mon | L.arm, "Stereo mix", ColTextDim(), true);
+    }
+    SetFont(&font);
     if (i == fCurStrip && IsFocus()) {
         SetHighColor(ColAccent());
-        StrokeRect(strip.InsetBySelf(1.0f, 1.0f));
+        StrokeRect(strip.InsetBySelf(Themed(1), Themed(1)));
     }
 }
 
-void MixerStripsView::Draw(BRect) {
+BRect MixerStripsView::MeterPaintRect(int strip) const {
+    const StripLayout L = LayoutStrip(StripX(strip), StripAreaHeight(), FxRows(),
+                                      SendRows(), CompactLayout());
+    // app_server reports damage in whole device pixels. Round outward here
+    // so the partial-paint test also agrees at 150% or a custom plain font.
+    return BRect(std::floor(L.meter.left - Themed(1)),
+                 std::floor(L.meter.top - Themed(1)),
+                 std::ceil(L.meter.right + Themed(6)),
+                 std::ceil(L.meter.bottom + Themed(1)));
+}
+
+void MixerStripsView::DrawStripMeters(int i, float peakL, float peakR, bool master) {
+    const StripLayout L = LayoutStrip(StripX(i), StripAreaHeight(), FxRows(),
+                                      SendRows(), CompactLayout());
+    SetHighColor(ColHeader());
+    FillRect(MeterPaintRect(i));
+    const MeterState& ms = master ? fMasterMeter : fMeter[fStrips[(size_t)i].trackId];
+    DrawMeterBar(this, L.meterL, peakL, false, master ? fMasterRmsL : -1, ms.holdL.Frac());
+    DrawMeterBar(this, L.meterR, peakR, false, master ? fMasterRmsR : -1, ms.holdR.Frac());
+    DrawClipLamp(this, L.lamp, ms.clipL.Clipped() || ms.clipR.Clipped());
+    SetHighColor(ColTextDim());
+    for (int t = 0; t < kMeterTickCount; t++) {
+        const float yy = L.meterR.bottom - L.meterR.Height() * DbToFrac(kMeterTicksDb[t]);
+        if (yy < L.meterR.top || yy > L.meterR.bottom) continue;
+        StrokeLine(BPoint(L.meterR.right + Themed(2), yy),
+                   BPoint(L.meterR.right + Themed(5), yy));
+    }
+}
+
+void MixerStripsView::Draw(BRect update) {
+    const BRect meterBand = MeterPaintRect((int)fStrips.size());
+    const bool metersOnly = update.top >= meterBand.top && update.bottom <= meterBand.bottom;
+    if (metersOnly) fMeterPaintCount++;
+    else {
+        fFullPaintCount++;
+        SetHighColor(ColBackground());
+        FillRect(update);
+    }
+    PushState();
+    BRegion rack(BRect(0, 0, MasterX() - Themed(kGap), StripAreaHeight()));
+    ConstrainClippingRegion(&rack);
+    if (fStrips.empty() && !metersOnly) {
+        BFont font = ThemeFont();
+        SetFont(&font);
+        const BRect text(Themed(16), Themed(24), MasterX() - Themed(16), Themed(50));
+        DrawFitText(this, text, "No channels. Add a track from the Track menu.", ColTextDim());
+    }
     for (size_t i = 0; i < fStrips.size(); i++) {
         // Cull strips panned out of view: a 40-strip console redraws what is on
         // screen, not the whole rack, on every meter tick.
         const float x0 = StripX((int)i);
-        if (x0 + kStripW < 0.0f || x0 > MasterX() - kGap) continue;
+        if (x0 + StripWidth() < 0.0f || x0 > MasterX() - Themed(kGap)) continue;
         const MixerStripInfo& s = fStrips[i];
         float pl = 0, pr = 0;
         if (auto it = fPeaks.find(s.trackId); it != fPeaks.end()) {
             pl = it->second.first; pr = it->second.second;
         }
-        DrawStrip((int)i, &s, s.gain, pl, pr, false);
+        if (metersOnly) {
+            if (update.Intersects(MeterPaintRect((int)i)))
+                DrawStripMeters((int)i, pl, pr, false);
+        } else {
+            DrawStrip((int)i, &s, s.gain, pl, pr, false);
+        }
     }
-    DrawStrip((int)fStrips.size(), nullptr, fMasterGain, fMasterL, fMasterR, true);
+    PopState();
+    if (metersOnly) {
+        if (update.Intersects(meterBand))
+            DrawStripMeters((int)fStrips.size(), fMasterL, fMasterR, true);
+    } else {
+        DrawStrip((int)fStrips.size(), nullptr, fMasterGain, fMasterL, fMasterR, true);
+    }
 }
 
 int MixerStripsView::StripAt(BPoint where) const {
+    if (where.y < 0 || where.y > StripAreaHeight()) return -1;
     // The master first: it is pinned over the panning content's right edge, so a
     // click there belongs to it even while a strip is panned underneath.
     const float mx = MasterX();
-    if (where.x >= mx && where.x <= mx + kStripW) return (int)fStrips.size();
+    if (where.x >= mx && where.x <= mx + StripWidth()) return (int)fStrips.size();
+    if (where.x < 0 || where.x > mx - Themed(kGap)) return -1;
     for (int i = 0; i < (int)fStrips.size(); i++) {
         const float x0 = StripX(i);
-        if (where.x >= x0 && where.x <= x0 + kStripW) return i;
+        if (where.x >= x0 && where.x <= x0 + StripWidth()) return i;
     }
     return -1;
 }
@@ -606,6 +775,13 @@ void MixerStripsView::SetCurrentStrip(int i) {
     if (i > (int)fStrips.size()) i = (int)fStrips.size();
     if (i == fCurStrip) return;
     fCurStrip = i;
+    if (i < (int)fStrips.size()) {
+        const float left = StripX(i);
+        const float right = left + StripWidth();
+        if (left < Themed(8)) SetScrollX(fScrollX + left - Themed(8));
+        else if (right > MasterX() - Themed(kGap))
+            SetScrollX(fScrollX + right - MasterX() + Themed(kGap));
+    }
     Invalidate();
 }
 
@@ -613,7 +789,7 @@ void MixerStripsView::ApplyStrip(int i) {
     if (i == (int)fStrips.size()) {   // master
         BMessage m(kMsgApplyMaster);
         m.AddFloat("gain", fMasterGain);
-        fApply.SendMessage(&m);
+        SendIntent(m);
         return;
     }
     if (i < 0 || i >= (int)fStrips.size()) return;
@@ -630,7 +806,7 @@ void MixerStripsView::ApplyStrip(int i) {
     m.AddFloat("trim", s.trim);
     m.AddBool("phase", s.phaseInvert);
     m.AddInt32("sgroup", s.soloGroup);
-    fApply.SendMessage(&m);
+    SendIntent(m);
 }
 
 // One send's level (M3.4). The destination is addressed by INDEX into the
@@ -643,7 +819,7 @@ void MixerStripsView::PostSendLevel(int i, int index, float level) {
     m.AddInt64("track", (int64)fStrips[i].trackId);
     m.AddInt32("index", index);
     m.AddFloat("level", level);
-    fApply.SendMessage(&m);
+    SendIntent(m);
 }
 
 // --- the inline dB entry (M3.4) -------------------------------------------
@@ -652,11 +828,11 @@ void MixerStripsView::BeginLevelEntry(int strip) {
     if (strip < 0 || strip > (int)fStrips.size()) return;
     const float x0 = StripX(strip);
     const StripLayout L = LayoutStrip(x0, StripAreaHeight(), FxRows(),
-                                      SendRows());
+                                      SendRows(), CompactLayout());
     // The field covers the strip's value row, so what is being typed is where
     // the value it replaces was.
     BRect r = L.val;
-    r.top -= 3.0f; r.bottom += 3.0f;
+    r.top -= Themed(3); r.bottom += Themed(3);
     if (fLevelField == nullptr) {
         fLevelField = new DawTextField(r, "mixlevel", NULL, "",
                                        new BMessage(kMsgMixLevelCommit),
@@ -736,10 +912,52 @@ void MixerStripsView::SetStrips(std::vector<MixerStripInfo> strips, float master
     Invalidate();
 }
 
+void MixerStripsView::ResetSession() {
+    // Called with this view's host window locked. In particular, do not finish
+    // the old gesture through ApplyStrip/CommitLevelEntry: New/Open may reuse
+    // its track id for an entirely different channel.
+    if (fLevelField != nullptr) fLevelField->MakeFocus(false);
+    CancelLevelEntry();
+    fDrag = Drag::None;
+    fDragStrip = -1;
+    fDragFxFrom = fDragFxTo = -1;
+    fDragFxTrack = 0;
+    fSendIndex = -1;
+    fFaderGrabY = fPanGrabY = fTrimGrabY = fSendGrabY = 0.0f;
+    fFaderOrig = fTrimOrig = fSendOrig = 1.0f;
+    fPanOrig = 0.0f;
+    fStrips.clear();
+    fPeaks.clear();
+    fMeter.clear();
+    fMasterMeter = MeterState{};
+    fMasterGain = 1.0f;
+    fMasterL = fMasterR = 0.0f;
+    fMasterRmsL = fMasterRmsR = -1.0f;
+    fCurStrip = 0;
+    RecomputeFxRows();
+    LayoutBar();
+    SetScrollX(0.0f, true);
+    fPointerHelp.clear();
+    SetToolTip(static_cast<const char*>(nullptr));
+    const BCursor cursor(B_CURSOR_ID_SYSTEM_DEFAULT);
+    SetViewCursor(&cursor);
+    fPointerCursor = B_CURSOR_ID_SYSTEM_DEFAULT;
+    Invalidate();
+}
+
 void MixerStripsView::Post(uint32 what, uint64 track) {
     BMessage m(what);
     m.AddInt64("track", (int64)track);
-    fApply.SendMessage(&m);
+    SendIntent(m);
+}
+
+void MixerStripsView::SendIntent(BMessage& message) {
+    // A gesture can enqueue its intent behind an already queued New/Open.
+    // Keep the generation of the snapshot it edited so MainWindow can reject
+    // that intent after replacement, even when the new session reuses ids.
+    if (fProjectGeneration != 0)
+        message.AddInt64("ui_project", fProjectGeneration);
+    fApply.SendMessage(&message);
 }
 
 void MixerStripsView::MouseDown(BPoint where) {
@@ -755,7 +973,7 @@ void MixerStripsView::MouseDown(BPoint where) {
     const float x0 = StripX(i);
     const float h  = StripAreaHeight();
     const bool master = (i == (int)fStrips.size());
-    const StripLayout L = LayoutStrip(x0, h, FxRows(), SendRows());
+    const StripLayout L = LayoutStrip(x0, h, FxRows(), SendRows(), CompactLayout());
 
     BMessage* msg = Window() ? Window()->CurrentMessage() : nullptr;
     int32 clicks = 1;
@@ -785,14 +1003,20 @@ void MixerStripsView::MouseDown(BPoint where) {
     }
     if (master) return;
     MixerStripInfo& s = fStrips[i];
-    if (L.pan.Contains(where)) {
+    if (L.pan.Contains(where) || L.panVal.Contains(where)) {
+        if (clicks >= 2) {
+            s.pan = 0.0f; ApplyStrip(i); Invalidate(); return;
+        }
         fDrag = Drag::Pan; fDragStrip = i; fPanGrabY = where.y; fPanOrig = s.pan;
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
         return;
     }
     // The input trim and the per-send levels: the same vertical-drag gesture
     // as the pan knob.
-    if (L.trimKnob.Contains(where)) {
+    if (L.trimKnob.Contains(where) || L.trimVal.Contains(where)) {
+        if (clicks >= 2) {
+            s.trim = 1.0f; ApplyStrip(i); Invalidate(); return;
+        }
         fDrag = Drag::Trim; fDragStrip = i; fTrimGrabY = where.y;
         fTrimOrig = s.trim;
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
@@ -800,6 +1024,10 @@ void MixerStripsView::MouseDown(BPoint where) {
     }
     for (int k = 0; k < SendRows() && k < (int)s.sends.size(); k++) {
         if (!L.sendKnob[k].Contains(where)) continue;
+        if (clicks >= 2) {
+            s.sends[(size_t)k].level = 1.0f;
+            PostSendLevel(i, k, 1.0f); Invalidate(); return;
+        }
         fDrag = Drag::Send; fDragStrip = i; fSendIndex = k;
         fSendGrabY = where.y; fSendOrig = s.sends[(size_t)k].level;
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
@@ -812,7 +1040,7 @@ void MixerStripsView::MouseDown(BPoint where) {
         m.AddInt64("track", (int64)s.trackId);
         const BPoint sp = ConvertToScreen(where);
         m.AddFloat("x", sp.x); m.AddFloat("y", sp.y);
-        fApply.SendMessage(&m);
+        SendIntent(m);
         return;
     }
     if (L.out.Contains(where)) {
@@ -820,7 +1048,7 @@ void MixerStripsView::MouseDown(BPoint where) {
         m.AddInt64("track", (int64)s.trackId);
         const BPoint sp = ConvertToScreen(where);
         m.AddFloat("x", sp.x); m.AddFloat("y", sp.y);
-        fApply.SendMessage(&m);
+        SendIntent(m);
         return;
     }
     if (L.autob.Contains(where)) {
@@ -843,6 +1071,10 @@ void MixerStripsView::MouseDown(BPoint where) {
     if (L.arm.Contains(where))  { s.armed = !s.armed; Post(kMsgMixArm, s.trackId); Invalidate(); return; }
     if (L.mon.Contains(where))  { s.inputMonitor = !s.inputMonitor; Post(kMsgMixMon, s.trackId); Invalidate(); return; }
     if (L.fx.Contains(where)) {
+        if (L.compact) {
+            Post(s.fx.empty() ? kMsgMixFxAdd : kMsgMixFx, s.trackId);
+            return;
+        }
         const int nfx  = (int)s.fx.size();
         const int rows = FxRowsFor(s);
         for (int r = 0; r < rows; r++) {
@@ -853,7 +1085,7 @@ void MixerStripsView::MouseDown(BPoint where) {
             if (overflow) { Post(kMsgMixFx, s.trackId); return; }
             if (empty)    { Post(kMsgMixFxAdd, s.trackId); return; }
 
-            if (where.x >= FxRowRect(L, r).right - kFxDotW - 4) {
+            if (BypassRect(L, r).Contains(where)) {
                 // Toggle the snapshot so the dot responds now, and post the
                 // intent. The main window runs the command and pushes the whole
                 // strip state back, which is what the drawing ends up on.
@@ -861,7 +1093,7 @@ void MixerStripsView::MouseDown(BPoint where) {
                 BMessage m(kMsgMixFxBypass);
                 m.AddInt64("track", (int64)s.trackId);
                 m.AddInt32("fx", r);
-                fApply.SendMessage(&m);
+                SendIntent(m);
                 Invalidate();
                 return;
             }
@@ -883,12 +1115,87 @@ void MixerStripsView::MouseDown(BPoint where) {
     Post(kMsgMixSelect, s.trackId);
 }
 
-void MixerStripsView::MouseMoved(BPoint where, uint32, const BMessage*) {
-    if (fDrag == Drag::None || fDragStrip < 0) return;
+void MixerStripsView::UpdatePointer(BPoint where) {
+    BCursorID cursor = B_CURSOR_ID_SYSTEM_DEFAULT;
+    std::string help;
+    const int i = StripAt(where);
+    if (i >= 0) {
+        const bool master = i == (int)fStrips.size();
+        const StripLayout L = LayoutStrip(StripX(i), StripAreaHeight(), FxRows(),
+                                          SendRows(), CompactLayout());
+        if (L.fader.Contains(where)) {
+            cursor = B_CURSOR_ID_RESIZE_NORTH_SOUTH;
+            help = "Level: drag or wheel; Shift for fine adjustment; double-click to enter dB";
+        } else if (L.val.Contains(where)) {
+            help = "Double-click to enter the channel level in dB";
+        } else if (L.lamp.Contains(where)) {
+            help = "Reset the latched clip indicator";
+        } else if (!master) {
+            const MixerStripInfo& s = fStrips[(size_t)i];
+            if (L.pan.Contains(where) || L.panVal.Contains(where)) {
+                cursor = B_CURSOR_ID_RESIZE_NORTH_SOUTH;
+                help = "Pan: drag or wheel; Shift for fine adjustment; double-click to center";
+            } else if (L.trimKnob.Contains(where) || L.trimVal.Contains(where)) {
+                cursor = B_CURSOR_ID_RESIZE_NORTH_SOUTH;
+                help = "Input trim: drag or wheel; Shift for fine adjustment; double-click for 0 dB";
+            } else if (L.input.Contains(where)) {
+                help = "Input: " + (s.inputLabel.empty()
+                                  ? std::string(s.hasInput ? "Routed" : "None") : s.inputLabel)
+                     + "; click to choose a source";
+            } else if (L.out.Contains(where)) {
+                help = "Output: " + (s.outLabel.empty() || s.outLabel == "Mst"
+                                   ? std::string("Master") : s.outLabel)
+                     + "; click to choose a destination";
+            } else if (L.fx.Contains(where)) {
+                help = "Inserts: open the effects editor";
+                if (!L.compact) {
+                    const int slot = (int)((where.y - L.fx.top) / Themed(kFxRowH));
+                    if (slot >= 0 && slot < (int)s.fx.size() && slot < kMaxFxRows - 1) {
+                        help = s.fx[(size_t)slot].name + (BypassRect(L, slot).Contains(where)
+                                  ? ": toggle bypass" : ": click to edit; drag to reorder");
+                        if (!BypassRect(L, slot).Contains(where)) cursor = B_CURSOR_ID_GRAB;
+                    } else if (slot >= (int)s.fx.size()) {
+                        help = "Add an insert effect";
+                    }
+                }
+            } else if (L.sends.Contains(where)) help = "Open aux sends and their destinations";
+            else if (L.autob.Contains(where)) help = "Cycle the automation lane shown for this track";
+            else if (s.type == 1 && L.inst.Contains(where)) help = "Open this track's instrument";
+            else if (L.phase.Contains(where)) help = "Invert input polarity";
+            else if (L.mon.Contains(where)) help = "Toggle live input monitoring";
+            else if (L.arm.Contains(where)) help = "Toggle record-enable";
+            else if (L.mute.Contains(where)) help = "Mute this channel (M)";
+            else if (L.solo.Contains(where)) help = "Solo this channel (S)";
+            else if (L.sgroup.Contains(where)) help = "Cycle solo group: none, 1, 2, 3";
+            else if (L.name.Contains(where)) help = "Select " + s.name + " in the inspector";
+            for (int k = 0; k < SendRows() && k < (int)s.sends.size(); k++) {
+                if (!L.sendKnob[k].Contains(where)) continue;
+                cursor = B_CURSOR_ID_RESIZE_NORTH_SOUTH;
+                help = "Send to " + s.sends[(size_t)k].label
+                     + ": drag or wheel; double-click for 0 dB";
+            }
+        }
+    }
+    if (fPointerCursor != (int)cursor) {
+        const BCursor pointer(cursor);
+        SetViewCursor(&pointer, true);
+        fPointerCursor = (int)cursor;
+    }
+    if (help != fPointerHelp) {
+        SetToolTip(help.empty() ? nullptr : help.c_str());
+        fPointerHelp = std::move(help);
+    }
+}
+
+void MixerStripsView::MouseMoved(BPoint where, uint32 transit, const BMessage*) {
+    if (fDrag == Drag::None || fDragStrip < 0) {
+        UpdatePointer(transit == B_EXITED_VIEW ? BPoint(-1, -1) : where);
+        return;
+    }
     const float x0 = StripX(fDragStrip);
     const float h  = StripAreaHeight();
     const bool master = (fDragStrip == (int)fStrips.size());
-    const StripLayout L = LayoutStrip(x0, h, FxRows(), SendRows());
+    const StripLayout L = LayoutStrip(x0, h, FxRows(), SendRows(), CompactLayout());
     // Shift is the fine rate on every gesture here (package 52): the effects
     // view's knobs have had it since M1.3, and a mixer whose trim jumped in
     // 1/50 steps while the plugin's knob next to it did not was the odd one out.
@@ -899,7 +1206,7 @@ void MixerStripsView::MouseMoved(BPoint where, uint32, const BMessage*) {
         // Clamped to the real inserts, so dragging onto the empty or overflow
         // row lands at the end of the chain rather than past it.
         const int nfx = (int)fStrips[fDragStrip].fx.size();
-        int to = (int)((where.y - L.fx.top) / kFxRowH);
+        int to = (int)((where.y - L.fx.top) / Themed(kFxRowH));
         if (to < 0) to = 0;
         if (to > nfx - 1) to = nfx - 1;
         if (to != fDragFxTo) { fDragFxTo = to; Invalidate(); }
@@ -921,13 +1228,13 @@ void MixerStripsView::MouseMoved(BPoint where, uint32, const BMessage*) {
         // The trim knob: the pan knob's gesture, mapped over the trim scale
         // (unity at 12 o'clock), so a long drag down is silence and up is headroom.
         const float knob = TrimToKnob(fTrimOrig)
-                         + (fTrimGrabY - where.y) / 100.0f * fine;
+                         + (fTrimGrabY - where.y) / Themed(100) * fine;
         fStrips[fDragStrip].trim = KnobToTrim(knob);
     } else if (fDrag == Drag::Send) {
         if (fDragStrip >= (int)fStrips.size() || fSendIndex < 0) return;
         MixerStripInfo& s = fStrips[fDragStrip];
         if (fSendIndex >= (int)s.sends.size()) return;
-        float v = fSendOrig + (fSendGrabY - where.y) / 100.0f * 1.5f * fine;
+        float v = fSendOrig + (fSendGrabY - where.y) / Themed(100) * 1.5f * fine;
         if (v < 0.0f) v = 0.0f;
         if (v > 1.5f) v = 1.5f;
         s.sends[(size_t)fSendIndex].level = v;
@@ -936,7 +1243,7 @@ void MixerStripsView::MouseMoved(BPoint where, uint32, const BMessage*) {
         Invalidate();
         return;   // no ApplyStrip: a send is not part of the strip's own state
     } else {   // Pan knob: vertical drag (up = right) relative to grab.
-        float p = fPanOrig + (fPanGrabY - where.y) / 100.0f * fine;
+        float p = fPanOrig + (fPanGrabY - where.y) / Themed(100) * fine;
         if (p < -1) p = -1; if (p > 1) p = 1;
         fStrips[fDragStrip].pan = p;
     }
@@ -966,7 +1273,7 @@ void MixerStripsView::MouseUp(BPoint) {
         BMessage m(kMsgMixFx);
         m.AddInt64("track", (int64)track);
         m.AddInt32("slot", from);
-        fApply.SendMessage(&m);
+        SendIntent(m);
         Invalidate();
         return;
     }
@@ -976,7 +1283,7 @@ void MixerStripsView::MouseUp(BPoint) {
     m.AddInt64("track", (int64)track);
     m.AddInt32("from", from);
     m.AddInt32("to", to);
-    fApply.SendMessage(&m);
+    SendIntent(m);
     Invalidate();
 }
 
@@ -1000,6 +1307,7 @@ void MixerStripsView::KeyDown(const char* bytes, int32 numBytes) {
             return;
         case B_UP_ARROW:   NudgeStripGain(fCurStrip, +0.5f); return;
         case B_DOWN_ARROW: NudgeStripGain(fCurStrip, -0.5f); return;
+        case B_ESCAPE: CancelLevelEntry(); return;
         case 'm': case 'M': {
             if (master) return;
             MixerStripInfo& s = fStrips[(size_t)fCurStrip];
@@ -1026,82 +1334,11 @@ void MixerStripsView::KeyDown(const char* bytes, int32 numBytes) {
 // The wheel pans the rack sideways when it is wider than the view (M1.4), and
 // adjusts the control under the pointer when there is one (package 52).
 void MixerStripsView::MessageReceived(BMessage* msg) {
-    if (msg->what == kMsgMixLevelCommit) {   // the inline dB field's Enter
-        CommitLevelEntry();
-        return;
-    }
-    if (msg->what == B_MOUSE_WHEEL_CHANGED) {
-        float dy = 0.0f, dx = 0.0f;
-        msg->FindFloat("be:wheel_delta_y", &dy);
-        msg->FindFloat("be:wheel_delta_x", &dx);
-        const float move = (dx != 0.0f ? dx : dy);
-        // The wheel message carries no position; ask for the pointer, as the
-        // effects view does for the same reason. Never mid-drag: a wheel turned
-        // during a fader gesture would move the value the gesture is holding.
-        if (fDrag == Drag::None) {
-            BPoint pt;
-            uint32 buttons = 0;
-            GetMouse(&pt, &buttons, false);
-            if (WheelAdjust(pt, move)) return;
-        }
-        SetScrollX(fScrollX + move * 40.0f, true);
-        return;
-    }
-    BView::MessageReceived(msg);
-}
-
-// --- window ---------------------------------------------------------------
-
-MixerWindow::MixerWindow(BRect frame, std::vector<MixerStripInfo> strips,
-                         float masterGain, BMessenger apply)
-    : BWindow(frame, "Mixer", B_TITLED_WINDOW,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
-      fApply(apply) {
-    SetSizeLimits(220, 100000, 320, 100000);   // keep the strip tall enough
-    fView = new MixerStripsView(Bounds(), std::move(strips), masterGain, apply);
-    AddChild(fView);
-    FitToScreen();
-}
-
-// The frame the caller passes is a guess (a strip count times a strip width).
-// Clamp it to the screen: a mixer wider than the display used to put the master
-// fader and meter off-window with nothing saying so, and a taller-than-screen
-// one put the M/S/G row and the name bars below the bezel. The rack scrolls
-// horizontally and the master is pinned, so a narrower window is still usable.
-void MixerWindow::FitToScreen() {
-    const BRect sf = BScreen(this).Frame();
-    float w = Bounds().Width(), h = Bounds().Height();
-    const float maxW = std::max(240.0f, sf.Width() - 24.0f);
-    const float maxH = std::max(200.0f, sf.Height() - 40.0f);
-    if (w > maxW) w = maxW;
-    if (h > maxH) h = maxH;
-    if (w != Bounds().Width() || h != Bounds().Height())
-        ResizeTo(w, h);
-    // Keep it on screen even when the caller's origin was already near an edge.
-    BRect f = Frame();
-    if (f.right > sf.right - 4.0f) f.OffsetTo(sf.right - 4.0f - f.Width(), f.top);
-    if (f.bottom > sf.bottom - 4.0f) f.OffsetTo(f.left, sf.bottom - 4.0f - f.Height());
-    if (f.left < sf.left + 4.0f) f.OffsetTo(sf.left + 4.0f, f.top);
-    if (f.top < sf.top + 4.0f) f.OffsetTo(f.left, sf.top + 4.0f);
-    MoveTo(f.left, f.top);
-}
-
-void MixerWindow::DispatchMessage(BMessage* m, BHandler* h) {
-    if (ForwardUndoRedo(m, fApply)) return;          // Cmd-Z from a child window
-    if (ForwardSpaceToTransport(m, fApply)) return;
-    BWindow::DispatchMessage(m, h);
-}
-
-void MixerWindow::MessageReceived(BMessage* msg) {
-    if (msg->what == kMsgMixerActivate) {   // already open: come to the front
-        Activate(true);
-        SetWorkspaces(B_CURRENT_WORKSPACE);
-        return;
-    }
     if (msg->what == kMsgMixPeaks) {
         std::map<uint64, std::pair<float, float>> peaks;
         int64 tid = 0; float pl = 0, pr = 0;
         for (int32 i = 0; msg->FindInt64("tid", i, &tid) == B_OK; i++) {
+            pl = pr = 0.0f;
             msg->FindFloat("pl", i, &pl);
             msg->FindFloat("pr", i, &pr);
             peaks[(uint64)tid] = { pl, pr };
@@ -1111,13 +1348,16 @@ void MixerWindow::MessageReceived(BMessage* msg) {
         msg->FindFloat("mpr", &mr);
         // The master's RMS, for its own bar: absent (an older sender) means the
         // bar simply has no RMS line.
-        float mrl = -1.0f, mrr = -1.0f;
-        msg->FindFloat("mrl", &mrl);
-        msg->FindFloat("mrr", &mrr);
-        fView->SetPeaks(peaks, ml, mr, mrl, mrr);
+        const float mrl = MixerFloatOr(*msg, "mrl", 0, -1.0f);
+        const float mrr = MixerFloatOr(*msg, "mrr", 0, -1.0f);
+        SetPeaks(peaks, ml, mr, mrl, mrr);
         return;
     }
     if (msg->what == kMsgMixStrips) {
+        if (fDrag != Drag::None) return;  // don't retag an old active gesture
+        int64 generation = 0;
+        if (msg->FindInt64("ui_project", &generation) == B_OK)
+            SetProjectGeneration(generation);
         std::vector<MixerStripInfo> strips;
         int64 tid = 0;
         // The insert chains and the sends arrive as one flat run each across
@@ -1129,17 +1369,15 @@ void MixerWindow::MessageReceived(BMessage* msg) {
             s.trackId = (uint64)tid;
             const char* nm = nullptr; msg->FindString("nm", i, &nm);
             s.name = nm ? nm : "";
-            msg->FindFloat("g", i, &s.gain);
+            s.gain = MixerFloatOr(*msg, "g", i, 1.0f);
             msg->FindFloat("p", i, &s.pan);
-            bool b = false;
-            msg->FindBool("mu", i, &b); s.muted = b;
-            msg->FindBool("so", i, &b); s.soloed = b;
-            msg->FindBool("ar", i, &b); s.armed = b;
-            msg->FindBool("mo", i, &b); s.inputMonitor = b;
+            msg->FindBool("mu", i, &s.muted);
+            msg->FindBool("so", i, &s.soloed);
+            msg->FindBool("ar", i, &s.armed);
+            msg->FindBool("mo", i, &s.inputMonitor);
+            msg->FindInt32("ci", i, &s.colorIndex);
+            msg->FindInt32("ty", i, &s.type);
             int32 v = 0;
-            msg->FindInt32("ci", i, &v); s.colorIndex = v;
-            msg->FindInt32("ty", i, &v); s.type = v;
-            v = 0;
             msg->FindInt32("fx", i, &v);
             for (int32 k = 0; k < v; k++, fxIdx++) {
                 MixerInsertInfo ins;
@@ -1158,22 +1396,108 @@ void MixerWindow::MessageReceived(BMessage* msg) {
                 const char* sl = nullptr;
                 msg->FindString("sdn", sendIdx, &sl);
                 si.label = sl ? sl : "";
-                msg->FindFloat("slv", sendIdx, &si.level);
+                si.level = MixerFloatOr(*msg, "slv", sendIdx, 1.0f);
                 s.sends.push_back(std::move(si));
             }
             // The strip extras (M3.4); an older message without them leaves the
             // defaults, which are the model's own defaults.
-            msg->FindFloat("tr", i, &s.trim);
-            msg->FindBool("ph", i, &b); s.phaseInvert = b;
+            s.trim = MixerFloatOr(*msg, "tr", i, 1.0f);
+            msg->FindBool("ph", i, &s.phaseInvert);
             msg->FindInt32("sg", i, &s.soloGroup);
-            msg->FindBool("hi", i, &b); s.hasInput = b;
+            msg->FindBool("hi", i, &s.hasInput);
+            const char* il = nullptr; msg->FindString("il", i, &il);
+            s.inputLabel = il ? il : "";
             const char* ol = nullptr; msg->FindString("ol", i, &ol);
             s.outLabel = ol ? ol : "Mst";
             msg->FindInt32("am", i, &s.autoMode);   // the Auto lamp
             strips.push_back(std::move(s));
         }
-        float mg = 1.0f; msg->FindFloat("mg", &mg);
-        fView->SetStrips(std::move(strips), mg);
+        const float mg = MixerFloatOr(*msg, "mg", 0, 1.0f);
+        SetStrips(std::move(strips), mg);
+        return;
+    }
+
+    if (msg->what == kMsgMixLevelCommit) {   // the inline dB field's Enter
+        CommitLevelEntry();
+        return;
+    }
+    if (msg->what == B_MOUSE_WHEEL_CHANGED) {
+        float dy = 0.0f, dx = 0.0f;
+        msg->FindFloat("be:wheel_delta_y", &dy);
+        msg->FindFloat("be:wheel_delta_x", &dx);
+        const float move = (dx != 0.0f ? dx : dy);
+        // The wheel message carries no position; ask for the pointer, as the
+        // effects view does for the same reason. Never mid-drag: a wheel turned
+        // during a fader gesture would move the value the gesture is holding.
+        if (fDrag == Drag::None) {
+            BPoint pt;
+            uint32 buttons = 0;
+            GetMouse(&pt, &buttons, false);
+            if (WheelAdjust(pt, move)) return;
+        }
+        SetScrollX(fScrollX + move * Themed(40), true);
+        return;
+    }
+    BView::MessageReceived(msg);
+}
+
+// --- window ---------------------------------------------------------------
+
+MixerWindow::MixerWindow(BRect frame, std::vector<MixerStripInfo> strips,
+                         float masterGain, BMessenger apply, int64 projectGeneration)
+    : BWindow(frame, "Mixer", B_TITLED_WINDOW,
+              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
+      fApply(apply) {
+    const BRect screen = BScreen(this).Frame();
+    SetSizeLimits(std::min(Themed(280), screen.Width() - Themed(24)), 100000,
+                  std::min(Themed(320), screen.Height() - Themed(40)), 100000);
+    fView = new MixerStripsView(Bounds(), std::move(strips), masterGain, apply);
+    fView->SetProjectGeneration(projectGeneration);
+    AddChild(fView);
+    // A floating console opens with its detailed inserts and sends visible;
+    // the dock uses the same view at a smaller, folded section height.
+    ResizeTo(std::max(Bounds().Width(), fView->MinSize().Width()),
+             std::max(Bounds().Height(), Themed(520)));
+    FitToScreen();
+}
+
+// The frame the caller passes is a guess (a strip count times a strip width).
+// Clamp it to the screen: a mixer wider than the display used to put the master
+// fader and meter off-window with nothing saying so, and a taller-than-screen
+// one put the M/S/G row and the name bars below the bezel. The rack scrolls
+// horizontally and the master is pinned, so a narrower window is still usable.
+void MixerWindow::FitToScreen() {
+    const BRect sf = BScreen(this).Frame();
+    float w = Bounds().Width(), h = Bounds().Height();
+    const float maxW = std::max(Themed(240), sf.Width() - Themed(24));
+    const float maxH = std::max(Themed(200), sf.Height() - Themed(40));
+    if (w > maxW) w = maxW;
+    if (h > maxH) h = maxH;
+    if (w != Bounds().Width() || h != Bounds().Height())
+        ResizeTo(w, h);
+    // Keep it on screen even when the caller's origin was already near an edge.
+    BRect f = Frame();
+    if (f.right > sf.right - Themed(4)) f.OffsetTo(sf.right - Themed(4) - f.Width(), f.top);
+    if (f.bottom > sf.bottom - Themed(4)) f.OffsetTo(f.left, sf.bottom - Themed(4) - f.Height());
+    if (f.left < sf.left + Themed(4)) f.OffsetTo(sf.left + Themed(4), f.top);
+    if (f.top < sf.top + Themed(4)) f.OffsetTo(f.left, sf.top + Themed(4));
+    MoveTo(f.left, f.top);
+}
+
+void MixerWindow::DispatchMessage(BMessage* m, BHandler* h) {
+    if (ForwardUndoRedo(m, fApply)) return;          // Cmd-Z from a child window
+    if (ForwardSpaceToTransport(m, fApply)) return;
+    BWindow::DispatchMessage(m, h);
+}
+
+void MixerWindow::MessageReceived(BMessage* msg) {
+    if (msg->what == kMsgMixerActivate) {   // already open: come to the front
+        Activate(true);
+        SetWorkspaces(B_CURRENT_WORKSPACE);
+        return;
+    }
+    if (msg->what == kMsgMixPeaks || msg->what == kMsgMixStrips) {
+        fView->MessageReceived(msg);
         return;
     }
     BWindow::MessageReceived(msg);

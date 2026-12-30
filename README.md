@@ -16,7 +16,7 @@ and unit-tested on any host; only the engine and the UI need Haiku.
 
 | The system look | The DAW's dark mode |
 |---|---|
-| ![The arrange window in Haiku's own colours](docs/screenshots/arrange-light.png) | ![The same window in the DAW's dark palette](docs/screenshots/arrange-dark.png) |
+| ![The arrangement, piano roll and side browser in Haiku's own colours](docs/screenshots/arrange-light.png) | ![The same workspace in the DAW's dark palette](docs/screenshots/arrange-dark.png) |
 
 ## What it does
 
@@ -83,7 +83,8 @@ and unit-tested on any host; only the engine and the UI need Haiku.
 - A native add-on ABI for Haiku shared objects ([src/plugin/](src/plugin/)), plus
   **LV2** hosting through lilv: a plugin browser, plugin state saved into the
   project, presets from the insert slot, and a plugin's own editor opened in a
-  window and driving the playing insert.
+  window and driving the playing insert, with live meters and spectrum analysis
+  for MIDI instruments as well as audio tracks.
 
 **Export**
 - Mixdown or stems; the whole project or the loop range.
@@ -115,8 +116,10 @@ and unit-tested on any host; only the engine and the UI need Haiku.
   single-launch.
 - Autosave with crash recovery, Open Recent, and a Save/Discard/Cancel prompt
   whenever unsaved work is at risk.
-- An inspector pane (`I`) and a dockable editor/browser pane (`J`); a sample
-  browser over BFS attributes and live queries; a keyboard-shortcuts window.
+- An inspector (`I`), a bottom editor/console pane (`J`), and an independent
+  Samples/Plugins browser (Cmd-B) that stays available while editing. The
+  console also opens in its own window; the sample library uses BFS attributes
+  and live queries. Levels share a dB fader scale and numeric readouts.
 - Native Haiku look by default, or the DAW's own dark palette (Preferences ▸
   Dark Mode) applied to its own windows. It never changes the operating
   system's appearance.
@@ -172,7 +175,7 @@ ctest --test-dir build-host
 
 ## Testing
 
-- **Host suite** — `ctest --test-dir build-host`: 75 test binaries covering
+- **Host suite** — `ctest --test-dir build-host`: 79 test binaries covering
   the model, undo, project I/O, WAV/AIFF/FLAC/Ogg readers and writers,
   resampling (linear and windowed sinc), tempo map, DSP, effects, sidechain,
   sampler, MIDI, routing, PDC, time-stretch, export, and fuzz corpora for the

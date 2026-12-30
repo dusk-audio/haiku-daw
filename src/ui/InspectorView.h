@@ -1,4 +1,4 @@
-// InspectorView — a Logic-style track inspector column on the left of the
+// InspectorView — a native track inspector column on the left of the
 // window. Shows the full control set for the currently selected track (name,
 // mute/solo/arm, input, monitor, output routing, sends, effects, instrument,
 // pan knob, and a channel fader), so the track lane itself can stay slim.
@@ -15,6 +15,8 @@
 
 #include <View.h>
 
+class BScrollBar;
+
 namespace daw {
 
 class InspectorView : public BView, public ThemeAware {
@@ -25,7 +27,7 @@ public:
 
     InspectorView(BRect frame, Project* project, CommandStack* stack);
 
-    void SetTrack(TrackId id) { fTrack = id; Invalidate(); }
+    void SetTrack(TrackId id);
     TrackId SelectedTrack() const { return fTrack; }
     void SetMeter(float l, float r);   // peak-fed, with a hold + clip latch per channel
 
@@ -42,13 +44,26 @@ public:
     void MouseDown(BPoint where) override;
     void MouseMoved(BPoint where, uint32 code, const BMessage* drag) override;
     void MouseUp(BPoint where) override;
+    void FrameResized(float width, float height) override;
+    BSize MinSize() override;
+
+    // Shared drawing/hit geometry, also useful to callers driving a gesture.
+    BRect FaderRect() { Layout(); return fFaderR; }
+    BRect PanRect() { Layout(); return fPanR; }
+    BRect MeterRect() { Layout(); return fMeterR; }
+    BRect RecordRect() { Layout(); return fArmR; }
+    BRect MuteRect() { Layout(); return fMuteR; }
+    BRect SignalViewport() { Layout(); return fSignalViewport; }
+    float SignalScrollOffset() const { return fSignalScroll; }
 
 private:
     const Track* CurrentTrack() const;
     Track*       CurrentTrackMut() const;
-    void Layout();                    // recompute control rects for the width
+    void Layout();                    // width, height, scale and rack scroll
     void Refresh();                   // repaint + tell the window to refresh
     void RefreshFx();                 // ... and push the chain into the engine
+    void SetSignalScroll(float offset);
+    bool SignalHit(BRect rect, BPoint where) const;
     void MessageReceived(BMessage* msg) override;   // plugin browser's choice
 
     Project*      fProject;
@@ -56,7 +71,7 @@ private:
     TrackId       fTrack = kInvalidTrackId;
 
     // Control rects (recomputed in Layout()).
-    BRect fMuteR, fSoloR, fArmR, fMonR, fInputR, fOutR, fSendsR, fFxR, fInstR;
+    BRect fMuteR, fSoloR, fArmR, fMonR, fInputR, fOutR, fSendsR, fInstR;
     BRect fGroupR;              // mute-group assignment
     // The insert-slot list block, and the row rect for one slot inside it.
     // Layout(), Draw() and MouseDown() all derive rows from FxRowRect so they
@@ -65,6 +80,11 @@ private:
     int   fFxRows = 0;          // rows drawn, including the trailing empty slot
     BRect FxRowRect(int i) const;
     BRect fAutoR, fPanR, fFaderR, fMeterR;
+    BRect fHeaderR, fSignalViewport, fChannelR, fGainValueR;
+    BRect fInputTitleR, fInstTitleR, fFxTitleR, fSendsTitleR;
+    BRect fOutputTitleR, fAutoTitleR;
+    BScrollBar* fSignalBar = nullptr;
+    float fSignalScroll = 0.0f, fSignalRange = 0.0f;
     // The meter block (package 52): a clip lamp over a stereo bar PAIR, so the
     // inspector's meter reads like the mixer strips'. fMeterR is the whole
     // block's hit box (a click there clears the latches).
@@ -84,6 +104,7 @@ private:
     // reorder would silently scramble the wrong track.
     TrackId fDragFxTrack = kInvalidTrackId;
     Drag  fDrag = Drag::None;
+    TrackId fDragTrack = kInvalidTrackId;
     float fDragOrig  = 0.0f;   // gain/pan at drag start (for undo)
     float fDragStartY = 0.0f;  // cursor y at drag start (pan knob = vertical)
 };

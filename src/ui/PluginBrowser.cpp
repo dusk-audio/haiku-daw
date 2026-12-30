@@ -55,6 +55,13 @@ const BuiltIn kBuiltIns[] = {
 
 void PluginBrowserView::ApplyTheme() {
     ThemedGroupView::ApplyTheme();   // the panel colour
+    GroupLayout()->SetInsets(Themed(8), Themed(8), Themed(8), Themed(8));
+    GroupLayout()->SetSpacing(Themed(6));
+    if (fFilter) {
+        fFilter->SetDivider(Themed(36));
+        fFilter->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Themed(26)));
+    }
+    if (fList) { BFont font = ThemeFont(); fList->SetFont(&font); }
     ApplyWellColors(fList);
     ApplyWellColors(fScroll);
 }

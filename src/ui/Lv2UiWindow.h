@@ -15,7 +15,8 @@
 //    is given an instance OF OURS -- never the engine's, which the audio thread
 //    runs every block with no lock the plugin knows to take -- and the host
 //    watches that instance's port buffers for changes. That is the mediated
-//    instance: both sides keep their own object and only values cross.
+//    instance: values and bounded pre-insert audio cross, never instance
+//    pointers. Its DSP runs on the editor thread so FFTs and meters are live.
 //
 // Either way the change is committed to the model on a debounce, so an engine
 // rebuild (any structural edit, and every play) cannot silently revert what the
@@ -64,7 +65,8 @@ public:
                              const std::string& displayName,
                              const std::vector<float>& params,
                              const std::string& state,
-                             TrackId track, int fxIndex, BMessenger apply);
+                             TrackId track, int fxIndex, BMessenger apply,
+                             double sampleRate = 48000.0);
 
     ~Lv2UiWindow() override;
     bool QuitRequested() override;

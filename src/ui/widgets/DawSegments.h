@@ -28,6 +28,7 @@ public:
 
     void SetSelected(int index);
     int  Selected() const { return fSelected; }
+    BRect SegmentBounds(int index) const { return SegmentRect(index); }
 
     void Draw(BRect updateRect) override;
     void MouseDown(BPoint where) override;

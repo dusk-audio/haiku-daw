@@ -85,6 +85,35 @@ int main() {
         CHECK(plain.dockPage == 0);
     }
 
+    // The browser and editor/console persist independently. Old docked
+    // browser settings migrate without opening an extra bottom pane.
+    {
+        AppSettings layout;
+        layout.bottomVisible = true;
+        layout.dockPage = 3;
+        layout.browserVisible = true;
+        layout.browserPage = 2;
+        layout.browserWidth = 312.0f;
+        AppSettings restored;
+        CHECK(restored.Deserialize(layout.Serialize()));
+        CHECK(restored.bottomVisible && restored.dockPage == 3);
+        CHECK(restored.browserVisible && restored.browserPage == 2);
+        CHECK(restored.browserWidth == 312.0f);
+        AppSettings legacy;
+        CHECK(legacy.Deserialize("uidockpage 1\nuibottom 1 300\n"));
+        CHECK(legacy.browserVisible && legacy.browserPage == 1);
+        CHECK(!legacy.bottomVisible && legacy.dockPage == 0);
+        CHECK(legacy.Deserialize("uidockpage 2\nuibottom 0 300\n"));
+        CHECK(!legacy.browserVisible && legacy.browserPage == 2);
+        legacy.browserPage = 99;
+        legacy.browserWidth = INFINITY;
+        legacy.Sanitize();
+        CHECK(legacy.browserPage == 1 && legacy.browserWidth == 240.0f);
+        legacy.browserWidth = 20.0f;
+        legacy.Sanitize();
+        CHECK(legacy.browserWidth == 180.0f);
+    }
+
     // The look (T1): the mode survives, and a file that has no theme line --
     // or a hand-edited one -- stays on System, which is the mode the app is
     // allowed to draw anywhere.

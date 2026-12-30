@@ -52,38 +52,38 @@ ThemeTokens DeriveTokens(const ThemeBase& base, ThemeMode mode) {
     ThemeTokens t;
 
     if (mode == ThemeMode::Dark) {
-        // The palette the app has drawn with since M1.2 — unchanged, so this
-        // change is a mode switch and not a redesign of the dark look.
-        t.background  = Rgb8(30, 30, 36);
-        t.lane        = Rgb8(36, 36, 42);
-        t.laneAlt     = Rgb8(31, 31, 37);
-        t.ruler       = Rgb8(26, 26, 31);
-        t.grid        = Rgb8(20, 20, 24);
+        // Neutral studio surfaces with readable secondary labels. State colours
+        // carry meaning; ordinary readouts use the shared document ink.
+        t.background  = Rgb8(27, 29, 33);
+        t.lane        = Rgb8(35, 38, 43);
+        t.laneAlt     = Rgb8(30, 33, 38);
+        t.ruler       = Rgb8(29, 32, 37);
+        t.grid        = Rgb8(49, 54, 61);
         t.clip        = Rgb8(0, 122, 255);
         t.clipBorder  = Rgb8(120, 180, 255);
         t.wave        = Rgb8(232, 240, 250);
-        t.text        = Rgb8(224, 224, 224);
-        t.textDim     = Rgb8(142, 142, 147);
+        t.text        = Rgb8(230, 233, 239);
+        t.textDim     = Rgb8(166, 174, 186);
         t.playhead    = Rgb8(240, 240, 240);
-        t.header      = Rgb8(38, 38, 44);
-        t.headerHi    = Rgb8(50, 50, 58);
+        t.header      = Rgb8(42, 46, 53);
+        t.headerHi    = Rgb8(54, 60, 69);
         t.accent      = Rgb8(0, 122, 255);
         t.audioAccent = Rgb8(0, 122, 255);
         t.midiAccent  = Rgb8(52, 199, 89);
-        t.btnOff      = Rgb8(58, 58, 64);
-        t.btnBorder   = Rgb8(74, 74, 80);
-        t.btnText     = Rgb8(160, 160, 160);
+        t.btnOff      = Rgb8(52, 57, 65);
+        t.btnBorder   = Rgb8(82, 89, 101);
+        t.btnText     = Rgb8(221, 226, 234);
         t.mute        = Rgb8(255, 204, 0);
         t.solo        = Rgb8(0, 176, 255);
         t.rec         = Rgb8(255, 59, 48);
         t.mon         = Rgb8(255, 149, 0);
         t.play        = Rgb8(52, 199, 89);
-        t.knobBody    = Rgb8(44, 44, 52);
-        t.knobOutline = Rgb8(72, 72, 82);
-        t.chrome      = Rgb8(30, 30, 36);
-        t.chromeHi    = Rgb8(50, 50, 58);
-        t.lcd         = Rgb8(15, 16, 21);
-        t.lcdText     = Rgb8(0, 240, 255);
+        t.knobBody    = Rgb8(41, 45, 52);
+        t.knobOutline = Rgb8(82, 90, 104);
+        t.chrome      = Rgb8(27, 29, 33);
+        t.chromeHi    = Rgb8(54, 60, 69);
+        t.lcd         = Rgb8(20, 23, 28);
+        t.lcdText     = Rgb8(235, 239, 246);
         return t;
     }
 

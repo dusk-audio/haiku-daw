@@ -9,6 +9,7 @@
 #include "DawControl.h"   // AdoptPanelColors
 
 #include "../Theme.h"
+#include "../UiMetrics.h"   // EventModifiers for fine adjustment
 
 #include <Slider.h>
 #include <Window.h>
@@ -23,7 +24,14 @@ class DawSlider : public BSlider, public ThemeAware {
 public:
     // The trough and the thumb come from the control look, the filled part
     // from the theme accent, so a slider reads as a slider in both modes.
-    void ApplyTheme() override { AdoptPanelColors(this); }
+    void ApplyTheme() override {
+        AdoptPanelColors(this);
+        SetHighColor(ColText());
+        const BFont font = ThemeFont();
+        SetFont(&font);
+        SetBarThickness(Themed(6.0f));
+        RefreshDrawingColors();
+    }
 
     DawSlider(BRect frame, const char* name, const char* label,
               BMessage* message, int32 minValue, int32 maxValue,
@@ -45,8 +53,7 @@ public:
     void AttachedToWindow() override {
         BSlider::AttachedToWindow();
         if (Target() == nullptr && Window() != nullptr) SetTarget(Window());
-        AdoptPanelColors(this);
-        SetHighColor(ColText());
+        ApplyTheme();
         if (Label() != nullptr && Label()[0] != '\0' && ToolTip() == nullptr)
             SetToolTip(Label());
     }
@@ -61,7 +68,20 @@ public:
     // (a level in dB, a time in ms) sets one; one whose value is only
     // meaningful through its label leaves it unset.
     using ValueText = std::function<std::string(int32)>;
-    void SetValueText(ValueText f) { fValueText = std::move(f); }
+    void SetValueText(ValueText f) {
+        fValueText = std::move(f);
+        UpdateTextChanged();
+        InvalidateLayout();
+        Invalidate();
+    }
+
+    void Draw(BRect updateRect) override {
+        // BSlider clears and draws into its bitmap, then copies that over
+        // this view. Its cached background must match the current theme
+        // before the clear as well as before the individual drawing hooks.
+        RefreshDrawingColors();
+        BSlider::Draw(updateRect);
+    }
 
     void MouseDown(BPoint where) override {
         if (!IsEnabled()) return;
@@ -94,13 +114,15 @@ public:
         }
         const BRect bar = BarFrame();
         if (bar.Width() <= 0.0f || bar.Height() <= 0.0f) return;
-        const int32 vMin = ValueForPoint(BPoint(bar.left, bar.top));
-        const int32 vMax = ValueForPoint(BPoint(bar.right, bar.bottom));
+        int32 vMin, vMax;
+        GetLimits(&vMin, &vMax);
         const bool horizontal = Orientation() == B_HORIZONTAL;
         const float span = horizontal ? bar.Width() : bar.Height();
         float d = horizontal ? (where.x - fGrabPoint.x) / span
                              : (fGrabPoint.y - where.y) / span;
-        if ((modifiers() & B_SHIFT_KEY) != 0) d /= 10.0f;
+        const BMessage* event = Window() != nullptr
+            ? Window()->CurrentMessage() : nullptr;
+        if ((EventModifiers(event) & B_SHIFT_KEY) != 0) d /= 10.0f;
         int32 v = fGrabValue + (int32)std::lround(d * (vMax - vMin));
         if (v < vMin) v = vMin;
         if (v > vMax) v = vMax;
@@ -119,13 +141,15 @@ public:
 
 protected:
     void DrawBar() override {
+        BView* view = OffscreenView();
+        if (view == nullptr) return;
         const BRect bar = BarFrame();
         if (!bar.IsValid()) return;
         const float r = Themed(2.0f);
 
         // The recessed trough is the look's (stock in System mode, the dark
         // well in Dark mode) ...
-        be_control_look->DrawSliderBar(this, bar, Bounds(), PanelColorOf(this),
+        be_control_look->DrawSliderBar(view, bar, Bounds(), PanelColorOf(this),
                                        ColLcd(),
                                        LookFlagsOf(IsEnabled(), false, IsFocus(),
                                                    false),
@@ -134,70 +158,71 @@ protected:
         // end of the range the handle is at is the slider's whole job.
 
         const BRect thumb = ThumbFrame();
-        BRect fill = bar;
+        BRect fill = bar.InsetByCopy(Themed(1.0f), Themed(1.0f));
         if (Orientation() == B_HORIZONTAL) {
             fill.right = thumb.left + thumb.Width() * 0.5f;
-            if (fill.right > bar.right) fill.right = bar.right;
+            if (fill.right > bar.right - Themed(1.0f))
+                fill.right = bar.right - Themed(1.0f);
         } else {
             fill.top = thumb.top + thumb.Height() * 0.5f;
-            if (fill.top < bar.top) fill.top = bar.top;
+            if (fill.top < bar.top + Themed(1.0f))
+                fill.top = bar.top + Themed(1.0f);
         }
         if (fill.IsValid() && fill.Width() >= 0 && fill.Height() >= 0) {
-            SetHighColor(ColAccent());
-            FillRoundRect(fill, r, r);
+            view->SetHighColor(IsEnabled() ? ColAccent() : ColTextDim());
+            view->FillRoundRect(fill, r, r);
         }
     }
 
     void DrawThumb() override {
+        BView* view = OffscreenView();
+        if (view == nullptr) return;
         BRect thumb = ThumbFrame();
-        be_control_look->DrawSliderThumb(this, thumb, Bounds(), PanelColorOf(this),
-                                         LookFlagsOf(IsEnabled(), false, IsFocus(),
-                                                     fDragging),
-                                         Orientation());
+        const uint32 flags = LookFlagsOf(IsEnabled(), false, IsFocus(), fDragging);
+        if (Style() == B_TRIANGLE_THUMB) {
+            be_control_look->DrawSliderTriangle(view, thumb, Bounds(),
+                                                PanelColorOf(this), flags,
+                                                Orientation());
+            return;
+        }
+        be_control_look->DrawSliderThumb(view, thumb, Bounds(), PanelColorOf(this),
+                                         flags, Orientation());
         // A centre line, so the handle reads as a grip whatever the look drew.
-        SetHighColor(ColText());
+        thumb = ThumbFrame();
+        view->SetHighColor(IsEnabled() ? ColText() : ColTextDim());
         const BPoint c((thumb.left + thumb.right) * 0.5f,
                        (thumb.top + thumb.bottom) * 0.5f);
         if (Orientation() == B_HORIZONTAL)
-            StrokeLine(BPoint(c.x, thumb.top + Themed(3.0f)),
-                       BPoint(c.x, thumb.bottom - Themed(3.0f)));
+            view->StrokeLine(BPoint(c.x, thumb.top + Themed(3.0f)),
+                             BPoint(c.x, thumb.bottom - Themed(3.0f)));
         else
-            StrokeLine(BPoint(thumb.left + Themed(3.0f), c.y),
-                       BPoint(thumb.right - Themed(3.0f), c.y));
+            view->StrokeLine(BPoint(thumb.left + Themed(3.0f), c.y),
+                             BPoint(thumb.right - Themed(3.0f), c.y));
     }
 
     void DrawHashMarks() override {
-        if (HashMarkCount() < 2) return;
-        BRect area = HashMarksFrame();
-        be_control_look->DrawSliderHashMarks(this, area, Bounds(),
-                                             PanelColorOf(this), HashMarkCount(),
-                                             B_HASH_MARKS_BOTTOM,
-                                             LookFlagsOf(IsEnabled(), false,
-                                                         IsFocus(), false),
-                                             Orientation());
+        BSlider::DrawHashMarks();
     }
 
     // The value text BSlider asks for. With a formatter set this is the value
     // the user is setting, drawn in the theme's colours in the space the bar
-    // leaves above it; with none, an empty string means nothing is drawn --
+    // leaves above it; with none, native null update text means no value row --
     // not a "0" invented for a control whose value is only meaningful through
     // its label.
     const char* UpdateText() const override {
-        if (!fValueText) return "";
+        if (!fValueText) return nullptr;
         fTextCache = fValueText(Value());
         return fTextCache.c_str();
     }
 
-    // The drawn text, in the theme's colours, in the space the bar leaves
-    // above it.
+    // The kit lays out the label, formatted value and limit labels and uses
+    // the bitmap target. Setting its text colour here also avoids inheriting
+    // the grip/focus colour from the preceding drawing hooks.
     void DrawText() override {
-        const char* text = UpdateText();
-        if (text == nullptr || text[0] == '\0') return;
-        SetHighColor(IsEnabled() ? ColText() : ColTextDim());
-        const float tw = StringWidth(text);
-        const BRect b = Bounds();
-        DrawString(text, BPoint((b.left + b.right) * 0.5f - tw * 0.5f,
-                                b.top + Themed(11.0f)));
+        BView* view = OffscreenView();
+        if (view == nullptr) return;
+        view->SetHighColor(ColText());
+        BSlider::DrawText();
     }
 
     int32 fDefaultValue = 0;
@@ -209,10 +234,33 @@ protected:
 
     void DrawFocusMark() override {
         if (!IsFocus()) return;
-        SetHighColor(ColAccent());
-        SetPenSize(Themed(1.0f));
-        StrokeRect(Bounds().InsetBySelf(Themed(1.0f), Themed(1.0f)));
-        SetPenSize(1.0f);
+        BView* view = OffscreenView();
+        if (view == nullptr) return;
+        view->PushState();
+        view->SetHighColor(ColAccent());
+        view->SetPenSize(Themed(1.0f));
+        const BRect thumb = ThumbFrame();
+        if (Style() == B_BLOCK_THUMB)
+            view->StrokeRect(thumb.InsetByCopy(Themed(2.0f), Themed(2.0f)));
+        else if (Orientation() == B_HORIZONTAL)
+            view->StrokeLine(BPoint(thumb.left, thumb.bottom + Themed(2.0f)),
+                             BPoint(thumb.right, thumb.bottom + Themed(2.0f)));
+        else
+            view->StrokeLine(BPoint(thumb.left - Themed(2.0f), thumb.top),
+                             BPoint(thumb.left - Themed(2.0f), thumb.bottom));
+        view->PopState();
+    }
+
+private:
+    void RefreshDrawingColors() {
+        BView* view = OffscreenView();
+        if (view == nullptr) return;
+        const bool separate = view != this;
+        if (separate && !view->LockLooper()) return;
+        view->SetViewColor(ViewColor());
+        view->SetLowColor(LowColor());
+        view->SetHighColor(ColText());
+        if (separate) view->UnlockLooper();
     }
 };
 

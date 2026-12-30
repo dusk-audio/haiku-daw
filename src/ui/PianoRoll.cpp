@@ -23,10 +23,12 @@ namespace daw {
 // Themed(), so the roll scales with the app like every other window. They are
 // design pixels; the device values live in the KbdW()/RowH()/... accessors.
 static constexpr float kKbdW      = 54.0f;   // piano keyboard column width
-static constexpr float kRowH      = 12.0f;   // pixels per semitone
+static constexpr float kMinRowH   = 8.0f;    // smallest initial pitch-fit row
+static constexpr float kMaxRowH   = 12.0f;   // normal pixels per semitone
 static constexpr float kEdge      = 5.0f;    // resize grab zone (both ends)
 static constexpr float kVelLaneH  = 64.0f;   // bottom lane
 static constexpr float kToolbarH  = 28.0f;   // top tool palette strip
+static constexpr float kRulerH    = 22.0f;   // readable bar-number strip
 
 // The tool palette is icon-only since M1.6, so these names are what the hover
 // tooltip shows and what the buttons are called in the help.
@@ -110,9 +112,11 @@ const char* PianoRollView::LaneLabelFor(int lane, char* buf, size_t n) {
 // --- geometry (item J: every metric through Themed()) ----------------------
 
 float PianoRollView::KbdW() const    { return Themed(kKbdW); }
-float PianoRollView::RowH() const    { return Themed(kRowH); }
+float PianoRollView::RowH() const    { return Themed(fPitchRowH); }
 float PianoRollView::LaneH() const   { return Themed(kVelLaneH); }
 float PianoRollView::ToolbarH() const { return Themed(kToolbarH); }
+float PianoRollView::RulerH() const { return Themed(kRulerH); }
+float PianoRollView::GridTop() const { return ToolbarH() + RulerH(); }
 
 // The toolbar's layout, in device pixels, from the view's own width: the tree
 // of rects the drawing, the hit test and the hover all read. A hard-coded
@@ -183,7 +187,7 @@ PianoRollView::PianoRollView(BRect frame, TrackId track, ClipId clip,
     // Full update on resize: the bottom lane hangs off the bottom edge, and
     // the docked roll is resized by its split as well as by a window.
     : BView(frame, "roll", B_FOLLOW_ALL_SIDES,
-            B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE),
+            B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE | B_FRAME_EVENTS),
       fNotes(std::move(notes)), fEvents(std::move(events)),
       fTrack(track), fClip(clip),
       fClipStart(clipStart), fClipLen(clipLength), fTempo(tempo),
@@ -194,6 +198,7 @@ PianoRollView::PianoRollView(BRect frame, TrackId track, ClipId clip,
     // item J: the roll's text scales with the app, like every other window's.
     BFont scaleFont(ThemeFont());
     SetFont(&scaleFont);
+    CenterNotePitches();
 
     // Open focused on the tapehead. The main window only pushes the playhead
     // during transport, so seed it here to draw it right away, and centre the
@@ -213,6 +218,36 @@ PianoRollView::PianoRollView(BRect frame, TrackId track, ClipId clip,
 
 void PianoRollView::ApplyTheme() {
     SetViewColor(ColBackground());
+    const BFont font = ThemeFont();
+    SetFont(&font);
+}
+
+// The dock's split can settle through several layouts after its first draw.
+// Keep fitting until the user works in the editor, then preserve that pitch
+// viewport through model changes, transport and subsequent resizes.
+void PianoRollView::CenterNotePitches() {
+    int low = 60, high = 60;   // an empty region opens around middle C
+    if (!fNotes.empty()) {
+        low = 127; high = 0;
+        for (const MidiNote& note : fNotes) {
+            low = std::min(low, std::clamp(note.pitch, 0, 127));
+            high = std::max(high, std::clamp(note.pitch, 0, 127));
+        }
+    }
+    // A normal octave must fit in a dock as well as in a popped-out window.
+    // Leave one pitch row of air above and below when the available height
+    // permits it; an unusually wide range still keeps usable note targets.
+    const float available = std::max(0.0f, VelLaneTop() - GridTop());
+    const float fit = available / ThemeScale() / (float)(high - low + 3);
+    fPitchRowH = std::clamp(fit, kMinRowH, kMaxRowH);
+    const int rows = std::max(1, (int)std::floor(available / RowH()));
+    const int center = (low + high) / 2;
+    fTopPitch = std::clamp(center + rows / 2, std::min(rows - 1, 127), 127);
+}
+
+void PianoRollView::FrameResized(float width, float height) {
+    BView::FrameResized(width, height);
+    if (fAutoPitchFit) CenterNotePitches();
 }
 
 // The transport's playhead, pushed by the main window's pulse. M2.2: the roll
@@ -339,14 +374,16 @@ void PianoRollView::DeleteSelected() {
 
 // --- editing feel (item H): the clipboard, paste, duplicate ---------------
 
-void PianoRollView::DeleteSelection() { DeleteSelected(); }
+void PianoRollView::DeleteSelection() { fAutoPitchFit = false; DeleteSelected(); }
 
 void PianoRollView::SelectAll() {
+    fAutoPitchFit = false;
     fSel.assign(fNotes.size(), 1);
     Invalidate();
 }
 
 void PianoRollView::CopySelection() {
+    fAutoPitchFit = false;
     // Qualified: this member shares the free helper's name (RollEdit.h).
     fClipboard = daw::CopySelection(fNotes, fSel, 0);
 }
@@ -356,6 +393,7 @@ void PianoRollView::CopySelection() {
 // whole run keeps its internal shape, and the first pasted note lands on the
 // target.
 void PianoRollView::PasteClipboard() {
+    fAutoPitchFit = false;
     if (fClipboard.empty()) return;
     // The playhead, when it is INSIDE the region; the region head otherwise.
     // The upper bound matters: a playhead parked past the end used to paste
@@ -379,6 +417,7 @@ void PianoRollView::PasteClipboard() {
 }
 
 void PianoRollView::DuplicateSelection() {
+    fAutoPitchFit = false;
     if (SelectedCount() == 0) return;
     // One grid step from the first selected note's own line, so a triplet note
     // duplicates by a triplet step.
@@ -422,10 +461,10 @@ Frame PianoRollView::XToFrame(float x) const {
     return fScrollFrame + (Frame)((double)(x - KbdW()) * fFramesPerPixel);
 }
 float PianoRollView::PitchToY(int pitch) const {
-    return ToolbarH() + (float)(fTopPitch - pitch) * RowH();
+    return GridTop() + (float)(fTopPitch - pitch) * RowH();
 }
 int PianoRollView::YToPitch(float y) const {
-    return fTopPitch - (int)std::floor((y - ToolbarH()) / RowH());
+    return fTopPitch - (int)std::floor((y - GridTop()) / RowH());
 }
 
 // The zone a note's own body splits into: the two edges resize, the middle
@@ -490,13 +529,13 @@ void PianoRollView::DrawKeyboard(float velTop) {
     const float right = KbdW() - Themed(2.0f);
     const float blackW = std::floor(KbdW() * 0.6f);
     PushState();
-    ClipToRect(BRect(0, ToolbarH(), right, velTop));
+    ClipToRect(BRect(0, GridTop(), right, velTop));
 
     SetHighColor(Rgb(222, 225, 230));                         // the white keys
-    FillRect(BRect(0, ToolbarH(), right, velTop));
+    FillRect(BRect(0, GridTop(), right, velTop));
 
     SetHighColor(Rgb(150, 154, 162));                         // their seams
-    for (float y = ToolbarH(); y < velTop; y += RowH()) {
+    for (float y = GridTop(); y < velTop; y += RowH()) {
         const int pitch = YToPitch(y + 1);
         if (IsBlackKey(pitch)) continue;
         // The seam below this white key: on the row edge when the next key
@@ -506,7 +545,7 @@ void PianoRollView::DrawKeyboard(float velTop) {
         StrokeLine(BPoint(0, seam), BPoint(right, seam));
     }
 
-    for (float y = ToolbarH(); y < velTop; y += RowH()) {       // the black keys
+    for (float y = GridTop(); y < velTop; y += RowH()) {       // the black keys
         const int pitch = YToPitch(y + 1);
         if (!IsBlackKey(pitch)) continue;
         const BRect key(0, y + 1, blackW, y + RowH() - 1);
@@ -516,7 +555,7 @@ void PianoRollView::DrawKeyboard(float velTop) {
         StrokeLine(BPoint(key.left, key.top), BPoint(key.right - 2, key.top));
     }
 
-    for (float y = ToolbarH(); y < velTop; y += RowH()) {       // C labels
+    for (float y = GridTop(); y < velTop; y += RowH()) {       // C labels
         const int pitch = YToPitch(y + 1);
         if (((pitch % 12) + 12) % 12 != 0) continue;
         char nb[8]; NoteName(pitch, nb, sizeof(nb));
@@ -526,7 +565,7 @@ void PianoRollView::DrawKeyboard(float velTop) {
     PopState();
 
     SetHighColor(ColGrid());                                  // keyboard edge
-    StrokeLine(BPoint(right + 1, ToolbarH()), BPoint(right + 1, velTop));
+    StrokeLine(BPoint(right + 1, GridTop()), BPoint(right + 1, velTop));
 }
 
 // Item I: where the region starts and ends, and which notes it does NOT play.
@@ -539,18 +578,30 @@ void PianoRollView::DrawRegionBounds(float velTop, float w) {
     SetHighColor(ColTextDim());
     SetPenSize(2.0f);
     if (x0 >= KbdW() && x0 <= w)
-        StrokeLine(BPoint(x0, ToolbarH()), BPoint(x0, velTop));
+        StrokeLine(BPoint(x0, GridTop()), BPoint(x0, velTop));
     if (x1 >= KbdW() && x1 <= w)
-        StrokeLine(BPoint(x1, ToolbarH()), BPoint(x1, velTop));
+        StrokeLine(BPoint(x1, GridTop()), BPoint(x1, velTop));
     SetPenSize(1.0f);
 }
 
 void PianoRollView::Draw(BRect) {
+    if (fAutoPitchFit) CenterNotePitches();
     const float w = Bounds().Width(), h = Bounds().Height();
     const float velTop = VelLaneTop();
+    const BRect ruler(0, ToolbarH(), w, GridTop() - 1);
+    SetHighColor(ColRuler());
+    FillRect(ruler);
+    SetHighColor(ColGrid());
+    StrokeLine(BPoint(0, ruler.bottom), BPoint(w, ruler.bottom));
+    font_height rulerFont;
+    GetFontHeight(&rulerFont);
+    const float rulerBaseline = ruler.top
+        + (RulerH() - rulerFont.ascent - rulerFont.descent) * 0.5f + rulerFont.ascent;
+    SetHighColor(ColTextDim());
+    DrawString("Pitch", BPoint(Themed(5.0f), rulerBaseline));
 
     // Rows (pitch lanes) with octave shading + keyboard column (note area only).
-    for (float y = ToolbarH(); y < velTop; y += RowH()) {
+    for (float y = GridTop(); y < velTop; y += RowH()) {
         const int pitch = YToPitch(y + 1);
         SetHighColor(IsBlackKey(pitch) ? ColLaneAlt() : ColLane());
         FillRect(BRect(KbdW(), y, w, y + RowH()));
@@ -561,27 +612,59 @@ void PianoRollView::Draw(BRect) {
     }
     DrawKeyboard(velTop);
     SetHighColor(ColGrid());
-    StrokeLine(BPoint(KbdW(), ToolbarH()), BPoint(KbdW(), velTop));
+    StrokeLine(BPoint(KbdW(), GridTop()), BPoint(KbdW(), velTop));
 
     // Vertical bar/beat gridlines, computed in absolute-timeline space so the
     // bar numbering + snap reflect where the region actually sits in the song.
     const Frame left = XToFrame(KbdW()), right = XToFrame(w);   // clip-relative
     if (right > left) {
         const Frame aLeft = left + fClipStart, aRight = right + fClipStart;
+        // The snap subdivisions are visible only while they have useful
+        // spacing. They remain quieter than beats, which remain quieter than
+        // bars, so the notes are the strongest shapes in the editing area.
+        double steps = fSnap.On() && fSnap.kind != SnapKind::Bar
+            ? SnapStepsPerBeat(fSnap.kind) : 1.0;
+        if (fSnap.On() && fSnap.kind != SnapKind::Bar && fSnap.triplet) steps *= 1.5;
+        if (steps > 1.0) {
+            const double firstBeat = fTempo.BeatAt(std::max<Frame>(0, aLeft));
+            const double endBeat = fTempo.BeatAt(std::max<Frame>(0, aRight));
+            const long long first = (long long)std::ceil(firstBeat * steps);
+            const long long last = (long long)std::floor(endBeat * steps);
+            SetHighColor(MixColor(ColLane(), ColGrid(), 0.22f));
+            for (long long step = first; step <= last; step++) {
+                const double at = (double)step / steps;
+                if (std::fabs(at - std::round(at)) < 0.000001) continue;
+                const Frame af = fTempo.FrameAt(at);
+                const Frame next = fTempo.FrameAt(at + 1.0 / steps);
+                if ((double)(next - af) / fFramesPerPixel < Themed(6.0f)) continue;
+                const float x = FrameToX(af - fClipStart);
+                if (x >= KbdW() && x <= w)
+                    StrokeLine(BPoint(x, GridTop()), BPoint(x, velTop));
+            }
+        }
         long beat = (long)std::floor(fTempo.BeatAt(aLeft < 0 ? 0 : aLeft));
         if (beat < 0) beat = 0;
+        float lastLabelRight = KbdW();
         for (;; beat++) {
             const Frame af = fTempo.FrameAt((double)beat);   // absolute
             if (af > aRight) break;
             const float x = FrameToX(af - fClipStart);        // -> relative X
             if (x < KbdW()) continue;
             int bar = 1, bb = 1; fTempo.BarBeat(af, &bar, &bb);
-            SetHighColor(bb == 1 ? ColGrid() : ColLaneAlt());
-            StrokeLine(BPoint(x, ToolbarH()), BPoint(x, h));
+            SetHighColor(MixColor(ColLane(), ColGrid(), bb == 1 ? 0.9f : 0.5f));
+            StrokeLine(BPoint(x, GridTop()), BPoint(x, velTop));
+            SetHighColor(ColGrid());
+            StrokeLine(BPoint(x, ruler.bottom - Themed(bb == 1 ? 6.0f : 3.0f)),
+                       BPoint(x, ruler.bottom));
             if (bb == 1) {   // absolute bar number at each bar line
                 char bl[12]; std::snprintf(bl, sizeof(bl), "%d", bar);
-                SetHighColor(ColTextDim());
-                DrawString(bl, BPoint(x + 3, ToolbarH() + Themed(11.0f)));
+                const float labelX = x + Themed(4.0f);
+                const float labelRight = labelX + StringWidth(bl);
+                if (labelX >= lastLabelRight && labelRight <= w - Themed(3.0f)) {
+                    SetHighColor(ColText());
+                    DrawString(bl, BPoint(labelX, rulerBaseline));
+                    lastLabelRight = labelRight + Themed(8.0f);
+                }
             }
         }
     }
@@ -598,9 +681,9 @@ void PianoRollView::Draw(BRect) {
         const float x0 = FrameToX(n.startFrame);
         const float x1 = FrameToX(n.startFrame + n.lengthFrames);
         const float y  = PitchToY(n.pitch);
-        if (x1 < KbdW() || x0 > w || y + RowH() < ToolbarH() || y > velTop) continue;
+        if (x1 < KbdW() || x0 > w || y + RowH() < GridTop() || y > velTop) continue;
         const bool sel = i < fSel.size() && fSel[i];
-        BRect nr(std::max(x0, KbdW()), std::max(y + 1, ToolbarH()),
+        BRect nr(std::max(x0, KbdW()), std::max(y + 1, GridTop()),
                  x1, std::min(y + RowH() - 1, velTop));
         const rgb_color fill = VelHeat(n.velocity);
         SetHighColor(NoteInRegion(n, fClipLen)
@@ -655,7 +738,7 @@ void PianoRollView::Draw(BRect) {
             // an orphan lollipop, and a note whose body scrolls in from the
             // left shows with none: the lollipop appears "separated" from its
             // note.
-            if (x1 < KbdW() || x0 > w || ny + RowH() < ToolbarH() || ny > velTop)
+            if (x1 < KbdW() || x0 > w || ny + RowH() < GridTop() || ny > velTop)
                 continue;
             const float x = std::max(x0, KbdW());   // align to the note's drawn left edge
             const bool sel = i < fSel.size() && fSel[i];
@@ -672,9 +755,10 @@ void PianoRollView::Draw(BRect) {
                 std::min(fDownPoint.y, fMarqueeCur.y),
                 std::max(fDownPoint.x, fMarqueeCur.x),
                 std::max(fDownPoint.y, fMarqueeCur.y));
+        m = m & BRect(KbdW(), GridTop(), w, velTop);
         SetHighColor(ColText());
         SetPenSize(1.0f);
-        StrokeRect(m, B_MIXED_COLORS);
+        if (m.IsValid()) StrokeRect(m, B_MIXED_COLORS);
     }
 
     // Tool palette (drawn last, on top). Buttons + the grid field, zoom and
@@ -764,6 +848,7 @@ void PianoRollView::Apply() {
 // selection indices to re-resolve against a note list that may have moved under
 // it, and a transform that changed nothing never reaches the undo stack.
 void PianoRollView::RunMidiOp(MidiOp op, int param) {
+    fAutoPitchFit = false;
     // Never mid-gesture: a drag holds a pre-transform snapshot (fDragOrig) that
     // the next MouseMoved replays, so a transform landing inside one would be
     // silently undone for the dragged notes and kept for the rest -- a state no
@@ -973,7 +1058,7 @@ void PianoRollView::AddNoteAt(BPoint where, bool resizeDrag) {
 }
 
 int PianoRollView::PaintBrush(BPoint where) {
-    if (where.x < KbdW() || where.y < ToolbarH() || where.y >= VelLaneTop()) return 0;
+    if (where.x < KbdW() || where.y < GridTop() || where.y >= VelLaneTop()) return 0;
     Frame start = Snapped(XToFrame(where.x));
     if (start < 0) start = 0;
     const int pitch = std::clamp(YToPitch(where.y), 0, 127);
@@ -1048,7 +1133,7 @@ int PianoRollView::VelNoteAtX(float x) const {
         const float ny = PitchToY(n.pitch);
         // Only grab a note whose lollipop is actually drawn (same visibility as
         // the velocity-lane draw), so a click can't seize an off-screen note.
-        if (x1 < KbdW() || x0 > w || ny + RowH() < ToolbarH() || ny > velTop)
+        if (x1 < KbdW() || x0 > w || ny + RowH() < GridTop() || ny > velTop)
             continue;
         const float d = std::fabs(std::max(x0, KbdW()) - x);
         if (d < bestd) { bestd = d; best = (int)i; }
@@ -1328,6 +1413,7 @@ void PianoRollView::MouseDown(BPoint where) {
 
     // Tool palette strip (top): pick a tool or one of the buttons.
     if (where.y < ToolbarH()) {
+        fAutoPitchFit = false;
         const int t = ToolAt(where);
         if (t >= 0) { fTool = (Tool)t; Invalidate(); return; }
         switch (ToolbarButtonAt(where)) {
@@ -1339,6 +1425,11 @@ void PianoRollView::MouseDown(BPoint where) {
         }
         return;
     }
+
+    // The ruler owns this strip. A click here must not create, select or
+    // audition the pitch row that used to share the bar-number pixels.
+    if (where.y < GridTop()) return;
+    fAutoPitchFit = false;
 
     // Bottom lane. The selector names the lane it is showing and opens the menu
     // of them; below that it is either the velocity lollipops or the active
@@ -1560,7 +1651,7 @@ void PianoRollView::MouseMoved(BPoint where, uint32 transit, const BMessage*) {
         // Cursor feedback (item H): an edge resizes, a note body drags, the
         // pencil and brush draw. Everything else is the system arrow.
         int want = kCursorDefault;
-        if (where.y < ToolbarH()) {
+        if (where.y < GridTop()) {
             want = kCursorDefault;
         } else if (where.y >= VelLaneTop()) {
             want = (fLane != kLaneVelocity && CcEventAtX(where.x) >= 0)
@@ -1794,6 +1885,7 @@ void PianoRollView::MessageReceived(BMessage* msg) {
                 if (!fHoverSeen) x = (KbdW() + Bounds().right) * 0.5f;
                 ZoomAnchoredAt(dy > 0 ? 1.2 : 1.0 / 1.2, x);
             } else {                                   // wheel: scroll pitch
+                fAutoPitchFit = false;
                 fTopPitch -= (int)dy * 3;
                 if (fTopPitch > 127) fTopPitch = 127;
                 if (fTopPitch < 24)  fTopPitch = 24;
@@ -1807,6 +1899,7 @@ void PianoRollView::MessageReceived(BMessage* msg) {
 
 void PianoRollView::KeyDown(const char* bytes, int32 numBytes) {
     if (numBytes < 1) { BView::KeyDown(bytes, numBytes); return; }
+    fAutoPitchFit = false;
     const Frame page = (Frame)((Bounds().Width() - KbdW()) * fFramesPerPixel);
     const bool cmd = (EventMods() & B_COMMAND_KEY) != 0;
     // The nudge step is the ACTIVE grid's own line spacing (item E): with

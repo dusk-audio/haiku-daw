@@ -124,6 +124,8 @@ public:
     void SetLcdVisible(bool on);
 
     TransportTimeView* TimeView() const { return fTime; }
+    BRect ControlRect(TransportButton which) const;
+    BRect TimeWellRect() const;
 
 private:
     TransportButton ButtonAt(BPoint where) const;

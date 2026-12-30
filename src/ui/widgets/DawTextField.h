@@ -11,6 +11,8 @@
 #include <TextControl.h>
 #include <TextView.h>
 
+#include <algorithm>
+
 namespace daw {
 
 class DawTextField : public BTextControl, public ThemeAware {
@@ -35,28 +37,54 @@ public:
         TakeThemeColors();
     }
 
+    void SetEnabled(bool enabled) override {
+        BTextControl::SetEnabled(enabled);
+        // The kit restores its system document colours when enabling or
+        // disabling the field, including the stored text style.
+        TakeThemeColors();
+    }
+
+    void MessageReceived(BMessage* message) override {
+        BTextControl::MessageReceived(message);
+        if (message->what == B_COLORS_UPDATED) TakeThemeColors();
+    }
+
 private:
     // The panel behind the label is the parent's, like every other kit control
     // (a fixed lane colour was a light slab in a dark panel the moment the two
     // modes existed). The text half is the recessed well: ColLcd is the
-    // document colour in System mode and the dark well in Dark mode, and the
-    // caret and selection come from the process colours the same way.
+    // document colour in System mode and the dark well in Dark mode. The kit
+    // inverts that well for its caret and selection, preserving their native
+    // behaviour and contrast without changing the system colour table.
     void TakeThemeColors() {
         AdoptPanelColors(this);
-        SetHighColor(ColText());
-        if (TextView() != nullptr) {
-            TextView()->SetViewColor(ColLcd());
-            TextView()->SetLowColor(ColLcd());
-            TextView()->SetHighColor(ColText());
-            TextView()->SetFont(be_plain_font);
+        const BFont font = ThemeFont();
+        SetFont(&font);
+        const rgb_color text = IsEnabled() ? ColLcdText() : ColTextDim();
+        const rgb_color well = IsEnabled() ? ColLcd()
+            : MixColor(ColLcd(), PanelColorOf(this), 0.5f);
+        SetHighColor(IsEnabled() ? ColText() : ColTextDim());
+        if (BTextView* view = TextView()) {
+            view->SetViewColor(well);
+            view->SetLowColor(well);
+            view->SetHighColor(text);
+            view->SetFont(&font);
+            // BTextView draws from its style buffer, not HighColor(). Apply
+            // the whole single-line style, including its insertion style,
+            // so existing text and newly typed text use the same colours.
+            view->SetFontAndColor(0, view->TextLength(), &font, B_FONT_ALL,
+                                  &text);
+            view->Invalidate();
         }
     }
 
 public:
 
     void GetPreferredSize(float* width, float* height) override {
-        if (width)  *width  = Themed(120.0f);
-        if (height) *height = Themed(20.0f);
+        float nativeWidth = 0.0f, nativeHeight = 0.0f;
+        BTextControl::GetPreferredSize(&nativeWidth, &nativeHeight);
+        if (width)  *width  = std::max(nativeWidth, Themed(120.0f));
+        if (height) *height = std::max(nativeHeight, Themed(20.0f));
     }
 };
 

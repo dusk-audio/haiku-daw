@@ -3,6 +3,8 @@
 #include "EffectsWindow.h"   // kMsgFxLive / kMsgFxParamCommit: the editor->model channel
 #include "../plugin/Lv2Host.h"    // UiRequiresInstanceAccess: the direct-access question
 #include "../plugin/Lv2UiMap.h"   // port/slot numbering + the inbound apply policy
+#include "../plugin/FxAudioFeed.h"
+#include "../engine/Resampler.h"
 #include "UiMetrics.h"
 
 #include <lilv/lilv.h>
@@ -24,6 +26,8 @@
 #include <dlfcn.h>
 
 #include <atomic>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -384,7 +388,7 @@ void UiWriteDropped(LV2UI_Controller, uint32_t, uint32_t, uint32_t,
 // poll's "last seen", so neither direction can echo the other into a loop.
 void UiApplyInbound(UiLiveLink* link, const LV2UI_Descriptor* desc,
                     LV2UI_Handle ui) {
-    if (!link || !desc || !desc->port_event) return;
+    if (!link || !desc) return;
     std::map<int, float> in, pending;
     {
         std::lock_guard<std::mutex> lock(link->inboundMutex);
@@ -403,7 +407,8 @@ void UiApplyInbound(UiLiveLink* link, const LV2UI_Descriptor* desc,
     if (link->ctl) *link->ctl = ctl;
     for (const Lv2UiPortEvent& e : events) {
         const float v = e.value;
-        desc->port_event(ui, (uint32_t)e.port, sizeof(float), 0, &v);
+        if (desc->port_event)
+            desc->port_event(ui, (uint32_t)e.port, sizeof(float), 0, &v);
     }
 }
 
@@ -433,18 +438,32 @@ struct Lv2UiWindow::Impl {
     // The editor's own thread: idle + inbound values + direct-access poll (see
     // Open). Never the window's looper.
     thread_id     uiThread  = -1;
-    volatile bool uiRun     = false;
+    std::atomic<bool> uiRun{false};
 
     // Non-null only for a control-port UI: the one this window is linked to the
     // playing insert through. Never a pointer to the engine's instance, and
     // owned here so it dies with the window whichever way Open() exits.
     std::unique_ptr<UiLiveLink> link;
 
-    // Port buffers the DSP instance is connected to. Every port must be
-    // connected before activate, even though this instance never processes.
+    // Port buffers the private analysis DSP runs over. Only the editor thread
+    // processes them; the engine delivers copies through bounded queues.
     std::vector<std::vector<float>>    audio;
     std::vector<float>                 ctl;
     std::vector<std::vector<uint64_t>> atom;
+    std::vector<uint32_t> inputPorts, keyPorts, outputControls;
+    std::vector<uint32_t> atomInputs, atomOutputs;
+    LV2_URID sequenceType = 0;
+    FxAudioQueue audioInbox;             // window looper -> editor thread
+    std::atomic<uint64_t> audioEpoch{0};
+    uint64_t seenAudioEpoch = 0, lastAudioSequence = 0;
+    double sourceRate = 0.0;
+    std::unique_ptr<Resampler> audioResampler, keyResampler;
+    std::vector<float> convertedAudio, convertedKey;
+    bigtime_t lastAudioTime = 0;
+    // State capture is an instantiation-class operation: it cannot overlap
+    // run(). Never hold this mutex across idle()/port_event(), which may need
+    // the window/GL lock while its looper is answering the capture request.
+    std::mutex dspMutex;
 
     // Borrowed by the plugin for its whole life, so they live as long as we do.
     LV2_URID_Map   map{};
@@ -455,6 +474,99 @@ struct Lv2UiWindow::Impl {
     int32_t optMin = 1, optMax = kBlockLength, optSeq = (int32_t)kAtomBufBytes;
     LV2_Feature fMap{}, fUnmap{}, fOpts{}, fParent{}, fInst{}, fData{};
     std::vector<const LV2_Feature*> features;
+
+    void RunAudio(const float* input, const float* key, int frames) {
+        for (auto& port : audio)
+            if (!port.empty()) std::fill_n(port.data(), frames, 0.0f);
+        // A mono insert is dual-mono in the engine. Its single UI instance
+        // follows the louder real channel, retaining polarity; downmixing
+        // would report silence for an audible antiphase stereo signal.
+        const bool mono = inputPorts.size() == 1;
+        const int monoChannel = FxAudioRepresentativeChannel(input, frames);
+        auto fill = [&](const std::vector<uint32_t>& ports, const float* stereo) {
+            if (!stereo) return;
+            for (size_t channel = 0; channel < ports.size() && channel < 2; channel++) {
+                if (mono && &ports == &keyPorts && channel > 0) break;
+                float* dst = audio[ports[channel]].data();
+                for (int i = 0; i < frames; i++)
+                    dst[i] = stereo[i * 2 + (mono ? monoChannel : (int)channel)];
+            }
+        };
+        fill(inputPorts, input);
+        fill(keyPorts, key);
+        auto resetAtom = [&](uint32_t port, bool output) {
+            auto* seq = reinterpret_cast<LV2_Atom_Sequence*>(atom[port].data());
+            seq->atom.type = sequenceType;
+            seq->atom.size = output ? kAtomBufBytes - sizeof(LV2_Atom)
+                : sizeof(LV2_Atom_Sequence_Body);
+            seq->body.unit = seq->body.pad = 0;
+        };
+        for (uint32_t port : atomInputs) resetAtom(port, false);
+        for (uint32_t port : atomOutputs) resetAtom(port, true);
+        {
+            std::lock_guard<std::mutex> lock(dspMutex);
+            lilv_instance_run(dsp, (uint32_t)frames);
+        }
+        // Control-port editors need meter outputs through port_event too;
+        // direct-access editors read the analysis instance during idle().
+        if (desc->port_event)
+            for (uint32_t port : outputControls)
+                desc->port_event(ui, port, sizeof(float), 0, &ctl[port]);
+    }
+
+    void ProcessAudio() {
+        const uint64_t epoch = audioEpoch.load(std::memory_order_acquire);
+        if (epoch != seenAudioEpoch) {
+            seenAudioEpoch = epoch;
+            lastAudioSequence = 0;
+            sourceRate = 0.0;
+            audioResampler.reset(); keyResampler.reset();
+        }
+        bool received = false;
+        FxAudioBlock block;
+        for (int n = 0; n < FxAudioQueue::kCapacity && audioInbox.Pop(block); n++) {
+            if (block.epoch != epoch || block.frames == 0
+                || block.frames > FxAudioBlock::kFrames
+                || !std::isfinite(block.sampleRate)
+                || block.sampleRate < 8000.0 || block.sampleRate > 384000.0)
+                continue;
+            // Preserve frequency when a device negotiates a different rate
+            // after an editor opened. No UI/DSP recreation or engine pointer.
+            if (sourceRate != block.sampleRate) {
+                sourceRate = block.sampleRate;
+                audioResampler.reset(new Resampler(sourceRate, optRate));
+                keyResampler.reset(new Resampler(sourceRate, optRate));
+            } else if (lastAudioSequence && block.sequence != lastAudioSequence + 1) {
+                audioResampler->Reset(); keyResampler->Reset();
+            }
+            lastAudioSequence = block.sequence;
+            {
+                std::lock_guard<std::mutex> lock(link->inboundMutex);
+                for (uint32_t i = 0; i < block.paramCount && i < FxAudioBlock::kParams; i++)
+                    link->inbound[(int)i] = block.params[i];
+            }
+            UiApplyInbound(link.get(), desc, ui);
+            convertedAudio.clear(); convertedKey.clear();
+            audioResampler->Process(block.input, block.frames, convertedAudio);
+            keyResampler->Process(block.key, block.frames, convertedKey);
+            const size_t frames = convertedAudio.size() / 2;
+            for (size_t pos = 0; pos < frames; pos += kBlockLength) {
+                const int count = (int)std::min<size_t>(kBlockLength, frames - pos);
+                RunAudio(block.bypassed ? nullptr : convertedAudio.data() + pos * 2,
+                         block.bypassed ? nullptr : convertedKey.data() + pos * 2,
+                         count);
+            }
+            received = true;
+        }
+        const bigtime_t now = system_time();
+        // Advance with silence after stop/underrun, so meters and spectrum
+        // release normally instead of freezing on the last played note.
+        if (!received && lastAudioTime && now - lastAudioTime > 32000) {
+            const int frames = std::min(kBlockLength, (int)(optRate * 0.016f));
+            RunAudio(nullptr, nullptr, frames);
+        }
+        if (received) lastAudioTime = now;
+    }
 };
 
 bool Lv2UiWindow::HasNativeUi(const std::string& pluginUri) {
@@ -492,7 +604,8 @@ Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
                                const std::string& displayName,
                                const std::vector<float>& params,
                                const std::string& state,
-                               TrackId track, int fxIndex, BMessenger apply) {
+                             TrackId track, int fxIndex, BMessenger apply,
+                             double sampleRate) {
     // One editor per INSERT, not per plugin. Two tracks -- or two slots -- can
     // hold the same plugin, and each now wants its own window: an editor is
     // live and addresses its insert by index, so this is what tells them apart.
@@ -511,6 +624,8 @@ Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
     Impl* d = new Impl();
     d->uri = pluginUri;
     d->claimKey = claimKey;
+    if (std::isfinite(sampleRate) && sampleRate >= 8000.0 && sampleRate <= 384000.0)
+        d->optRate = (float)sampleRate;
 
     // --- everything that touches lilv, BEFORE any window exists -----------
     //
@@ -556,8 +671,9 @@ Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
         const LV2_Feature* dspFeatures[] = { &d->fMap, &d->fUnmap, &d->fOpts,
                                              &bounded, nullptr };
 
-        // --- our own DSP instance, purely to satisfy instance-access -------
-        d->dsp = lilv_plugin_instantiate(plugin, kSampleRate, dspFeatures);
+        // The editor owns this analysis instance; the callback only sends
+        // audio copies and never shares its live DSP with plugin UI code.
+        d->dsp = lilv_plugin_instantiate(plugin, d->optRate, dspFeatures);
         if (!d->dsp) { lilv_uis_free(d->uis); delete d; return nullptr; }
 
         LilvWorld* w = UiWorld();
@@ -565,6 +681,8 @@ Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
         LilvNode* nControl = lilv_new_uri(w, LV2_CORE__ControlPort);
         LilvNode* nInput   = lilv_new_uri(w, LV2_CORE__InputPort);
         LilvNode* nAtom    = lilv_new_uri(w, LV2_ATOM__AtomPort);
+        LilvNode* nOptional = lilv_new_uri(w, LV2_CORE__connectionOptional);
+        d->sequenceType = UridMap(nullptr, LV2_ATOM__Sequence);
 
         const uint32_t nPorts = lilv_plugin_get_num_ports(plugin);
         d->audio.resize(nPorts);
@@ -590,6 +708,12 @@ Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
             if (lilv_port_is_a(plugin, port, nAudio)) {
                 d->audio[i].assign(kBlockLength, 0.0f);
                 lilv_instance_connect_port(d->dsp, i, d->audio[i].data());
+                if (isIn) {
+                    if (!lilv_port_has_property(plugin, port, nOptional))
+                        d->inputPorts.push_back(i);
+                    else if (d->keyPorts.size() < 2)
+                        d->keyPorts.push_back(i);
+                }
             } else if (lilv_port_is_a(plugin, port, nControl)) {
                 LilvNode *dn = nullptr, *mn = nullptr, *mx = nullptr;
                 lilv_port_get_range(plugin, port, &dn, &mn, &mx);
@@ -601,6 +725,7 @@ Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
                 // Input control ports are in the same slot order
                 // EffectDesc.params uses.
                 if (isIn) isCtrlIn[i] = true;
+                else d->outputControls.push_back(i);
                 lilv_instance_connect_port(d->dsp, i, &d->ctl[i]);
             } else if (lilv_port_is_a(plugin, port, nAtom)) {
                 d->atom[i].assign(kAtomBufBytes / sizeof(uint64_t), 0);
@@ -609,12 +734,14 @@ Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
                 seq->atom.size = isIn ? sizeof(LV2_Atom_Sequence_Body)
                                       : kAtomBufBytes - sizeof(LV2_Atom);
                 lilv_instance_connect_port(d->dsp, i, d->atom[i].data());
+                (isIn ? d->atomInputs : d->atomOutputs).push_back(i);
             } else {
                 lilv_instance_connect_port(d->dsp, i, nullptr);
             }
         }
         lilv_node_free(nAudio); lilv_node_free(nControl);
         lilv_node_free(nInput); lilv_node_free(nAtom);
+        lilv_node_free(nOptional);
         lilv_instance_activate(d->dsp);
 
         // The insert's stored plugin state, onto our own instance — the same
@@ -826,6 +953,7 @@ Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
             UiLiveLink* link = im->link.get();
             while (im->uiRun) {
                 UiApplyInbound(link, im->desc, im->ui);
+                im->ProcessAudio();
                 if (im->idle && im->idle->idle) im->idle->idle(im->ui);
 
                 if (!link->armed.load(std::memory_order_acquire)) {
@@ -981,6 +1109,7 @@ void Lv2UiWindow::MessageReceived(BMessage* msg) {
         // Empty (no "state" field) for a plugin with no state, so the caller's
         // existing stored state is left alone rather than cleared.
         std::string state;
+        std::lock_guard<std::mutex> dspLock(d->dspMutex);
         if (Lv2Host::Instance().SaveInstanceState(d->uri, d->dsp, &state) &&
             !state.empty())
             reply.AddString("state", state.c_str());
@@ -1029,6 +1158,40 @@ void Lv2UiWindow::MessageReceived(BMessage* msg) {
             float v = 0.0f;
             if (msg->FindFloat("v", i, &v) != B_OK) break;
             d->link->inbound[i] = v;
+        }
+        return;
+    }
+    if (msg->what == kMsgFxAudio) {
+        Impl* d = fImpl;
+        int64 epoch = 0;
+        if (!d || msg->FindInt64("epoch", &epoch) != B_OK) return;
+        const void* data = nullptr;
+        ssize_t bytes = 0;
+        if (msg->FindData("audio", B_RAW_TYPE, &data, &bytes) != B_OK) {
+            if ((uint64_t)epoch > d->audioEpoch.load(std::memory_order_acquire))
+                d->audioEpoch.store((uint64_t)epoch, std::memory_order_release);
+        } else if (bytes > 0 && bytes % sizeof(FxAudioBlock) == 0
+            && bytes <= (ssize_t)(FxAudioQueue::kCapacity * sizeof(FxAudioBlock))
+            && (uint64_t)epoch >= d->audioEpoch.load(std::memory_order_acquire)) {
+            const auto* source = static_cast<const uint8_t*>(data);
+            for (ssize_t pos = 0; pos < bytes; pos += sizeof(FxAudioBlock)) {
+                FxAudioBlock block;
+                std::memcpy(&block, source + pos, sizeof(block));
+                if (block.epoch == (uint64_t)epoch) {
+                    // A lost reset message must not disable analysis indefinitely.
+                    d->audioEpoch.store(block.epoch, std::memory_order_release);
+                    d->audioInbox.Push(block);
+                }
+            }
+        }
+        // Acknowledge even a stale/rejected batch. Without this an insert move
+        // while one batch was pending would permanently stop the new feed.
+        int64 serial = 0;
+        if (d->link && msg->FindInt64("serial", &serial) == B_OK) {
+            BMessage ack(kMsgFxAudioAck);
+            ack.AddInt64("serial", serial);
+            ack.AddMessenger("editor", BMessenger(this));
+            d->link->apply.SendMessage(&ack, (BHandler*)nullptr, 0);
         }
         return;
     }

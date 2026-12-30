@@ -52,6 +52,9 @@ void AppSettings::Sanitize() {
     if (autosaveSeconds < 0) autosaveSeconds = 0;
     if (autosaveSeconds > 0 && autosaveSeconds < 5) autosaveSeconds = 5;
     if (autosaveSeconds > 3600) autosaveSeconds = 3600;
+    browserPage = browserPage == 2 ? 2 : 1;
+    if (!std::isfinite(browserWidth)) browserWidth = 240.0f;
+    browserWidth = std::clamp(browserWidth, 180.0f, 640.0f);
 }
 
 void AppSettings::RememberRecent(std::vector<std::string>& recent,
@@ -73,6 +76,8 @@ std::string AppSettings::Serialize() const {
       << "uibottom " << (bottomVisible ? 1 : 0) << " " << bottomHeight << "\n"
       << "expcont "   << exportContainer << "\n"
       << "uidockpage " << dockPage << "\n"
+      << "uibrowser " << (browserVisible ? 1 : 0) << " " << browserWidth
+      << " " << browserPage << "\n"
       << "uimarklane " << (markerLaneVisible ? 1 : 0) << "\n"
       << "expbits "   << exportBitDepth << "\n"
       << "expqual "   << exportVorbisQuality << "\n"
@@ -115,6 +120,7 @@ bool AppSettings::Deserialize(const std::string& text) {
     std::istringstream in(text);
     std::string line;
     bool any = false;
+    bool haveBrowser = false;
     while (std::getline(in, line)) {
         std::istringstream ls(line);
         std::string kw;
@@ -141,6 +147,13 @@ bool AppSettings::Deserialize(const std::string& text) {
         }
         else if (kw == "expcont")   { int v; if (ls >> v) exportContainer = v; }
         else if (kw == "uidockpage") { int v; if (ls >> v) dockPage = v; }
+        else if (kw == "uibrowser") {
+            int v, page; float w;
+            if (ls >> v >> w >> page) {
+                browserVisible = v != 0; browserWidth = w; browserPage = page;
+                haveBrowser = true;
+            }
+        }
         else if (kw == "uimarklane") { int v; if (ls >> v) markerLaneVisible = (v != 0); }
         else if (kw == "expbits")   { int v; if (ls >> v) exportBitDepth = v; }
         else if (kw == "expqual")   { float v; if (ls >> v) exportVorbisQuality = v; }
@@ -185,6 +198,12 @@ bool AppSettings::Deserialize(const std::string& text) {
             lastDir = rest;
         }
         // unknown keys ignored
+    }
+    if (!haveBrowser && (dockPage == 1 || dockPage == 2)) {
+        browserPage = dockPage;
+        browserVisible = bottomVisible;
+        dockPage = 0;
+        bottomVisible = false;
     }
     // Whatever the file said (or failed to say), what comes out of a load is
     // something the app can run with.

@@ -47,14 +47,16 @@ struct AppSettings {
     // The last few projects saved or opened, most recent first (the File
     // menu's Open Recent). At most kMaxRecent; plain paths, one `recent` line
     // each so a path with spaces survives.
-    // The M1.4 panes: the inspector column (width and whether it shows) and
-    // the docked bottom pane (the editor/browser tabs) the same.
+    // Workspace panes: inspector, bottom editor/console and side browser.
     bool  inspectorVisible = true;
-    float inspectorWidth   = 190.0f;
+    float inspectorWidth   = 200.0f;
     bool  bottomVisible    = false;
-    float bottomHeight     = 260.0f;
-    // Which dock page was showing (T2): 0 Editor, 1 Samples, 2 Plugins.
+    float bottomHeight     = 300.0f;
+    // 0 Editor, 3 Mixer. Legacy 1/2 browser pages migrate to the side pane.
     int   dockPage         = 0;
+    bool  browserVisible  = false;
+    float browserWidth    = 240.0f;
+    int   browserPage     = 1;   // 1 Samples, 2 Plugins
     // Whether the arrangement shows the marker lane (M2.6): a view
     // preference like the panes above, not project data.
     bool  markerLaneVisible = false;

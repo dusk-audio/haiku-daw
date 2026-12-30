@@ -21,13 +21,13 @@ namespace daw {
 constexpr float kDesignRulerHeight = 28.0f;  // top time-ruler strip
 constexpr float kDesignTrackHeight = 74.0f;  // one track lane
 constexpr float kDesignTrackGap    = 1.0f;   // divider between lanes
-constexpr float kDesignHeaderWidth = 150.0f; // slim per-lane header
+constexpr float kDesignHeaderWidth = 196.0f; // name and controls remain legible
 constexpr float kDesignHdrMeterW   = 16.0f;  // per-track meter strip (right edge)
-constexpr float kDesignInspectorW  = 190.0f; // left inspector column
+constexpr float kDesignInspectorW  = 200.0f; // left inspector column
 // The transport strip (M3.1): two rows — the transport buttons and the LCD on
 // top, the status line under them (MainWindow::LayoutTransportBar pins the
 // bar's children to this height).
-constexpr float kDesignTransportH  = 54.0f;
+constexpr float kDesignTransportH  = 62.0f;
 // The arrange tool strip (M2.3), above the ruler: six tool buttons at the
 // piano roll's button pitch, then the snap field and the zoom pair.
 constexpr float kDesignToolbarHeight = 28.0f;

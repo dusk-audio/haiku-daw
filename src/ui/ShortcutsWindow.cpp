@@ -82,14 +82,24 @@ ShortcutsWindow::ShortcutsWindow()
     tv->GetHeightForWidth(inner.Width(), &needMin, &needMax, &needH);
     const float contentH = std::max(needH, inner.Height());
 
-    float h = std::min(contentH + pad * 2.0f + Themed(6.0f),
-                       sf.Height() - Themed(60.0f));
-    ResizeTo(w, h);
-    SetSizeLimits(Themed(200.0f), sf.Width(), Themed(120.0f), sf.Height());
+    // A scroll viewport can be smaller than the unwrapped text. BTextView's
+    // native MinSize otherwise requests the full text height and BScrollView
+    // propagates it back into the window's layout, undoing the screen clamp.
+    // Leave room for native window/desktop chrome regardless of font scale.
+    const float maxH = sf.Height() * 0.8f;
+    const float h = std::min(contentH + pad * 2.0f + Themed(6.0f), maxH);
+    const float minW = std::min(Themed(200.0f), w);
+    const float minH = std::min(Themed(120.0f), h);
+    auto* scroll = new BScrollView("scroll", tv, 0, false, true);
+    scroll->SetExplicitMinSize(BSize(minW, minH));
+    scroll->SetExplicitMaxSize(BSize(sf.Width() - Themed(40.0f), maxH));
+    scroll->SetExplicitPreferredSize(BSize(w, h));
 
     BLayoutBuilder::Group<>(this, B_VERTICAL, 0.0f)
-        .Add(new BScrollView("scroll", tv, B_FOLLOW_ALL, 0, false, true))
+        .Add(scroll)
         .End();
+    SetSizeLimits(minW, sf.Width() - Themed(40.0f), minH, maxH);
+    ResizeTo(w, h);
     CenterIn(sf);
 }
 

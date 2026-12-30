@@ -1,8 +1,8 @@
 // MixerWindow — a horizontal rack of channel strips + a master strip.
 //
-// Fully custom-drawn (a single MixerStripsView) so it matches the dark timeline
-// theme instead of falling back to light OS controls. Runs on its own looper
-// thread; it holds a snapshot of the mix state, edits the local copy on mouse
+// Native vector drawings (a single MixerStripsView) share the application's
+// System and optional Dark tokens. The view can run in a floating console or
+// in MainWindow's editor dock; it holds a snapshot of the mix state, edits the local copy on mouse
 // input, and posts changes to the main window (kMsgApplyMix / kMsgApplyMaster).
 // The main window pushes live per-track peaks via kMsgMixPeaks.
 //
@@ -53,7 +53,7 @@ struct MixerSendInfo {
 struct MixerStripInfo {
     uint64      trackId;
     std::string name;
-    float       gain;    // linear, 0..1.5 (1.0 == unity)
+    float       gain;    // linear, shared MeterMath fader range (1.0 == unity)
     float       pan;     // -1..+1 (0 == center)
     bool        muted;
     bool        soloed;
@@ -68,6 +68,7 @@ struct MixerStripInfo {
     int         soloGroup = 0;         // >0 = the strip's solo group
     std::vector<MixerSendInfo> sends;  // the aux sends, in the model's order
     bool        hasInput = false;
+    std::string inputLabel;      // readable input route, supplied by main window
     std::string outLabel;        // "Mst" or a bus name
     // The track's automation-lane mode (0 Off / 1 Gain / 2 Pan / 3+ an fx lane),
     // which the strip's Auto button cycles. The MODE lives in the timeline's view
@@ -160,6 +161,24 @@ public:
     void KeyDown(const char* bytes, int32 numBytes) override;
     void AttachedToWindow() override;
     void FrameResized(float w, float h) override;
+    BSize MinSize() override;
+    BSize MaxSize() override;
+    BSize PreferredSize() override;
+
+    // The rack uses one geometry definition for drawing, interaction and UI
+    // tests. A compact dock folds the long lists into editor buttons while
+    // keeping the channel's level, pan and trim directly usable.
+    enum class Control {
+        Input, Output, Inserts, InsertSlot, InsertBypass, Sends, SendKnob,
+        Trim, Pan, Level, Fader, Clip, Monitor, Arm, Mute, Solo, SoloGroup,
+        Automation, Instrument, Phase, Name
+    };
+    BRect ControlRect(int strip, Control control, int slot = 0) const;
+    bool CompactLayout() const;
+    float StripWidth() const;
+    bool GestureActive() const { return fDrag != Drag::None; }
+    uint64 FullPaintCount() const { return fFullPaintCount; }
+    uint64 MeterPaintCount() const { return fMeterPaintCount; }
 
     void SetPeaks(const std::map<uint64_t, std::pair<float, float>>& peaks,
                   float masterL, float masterR,
@@ -167,6 +186,12 @@ public:
     // Replace the strip state from a refresh (ignored mid-drag so it doesn't
     // disrupt a fader/pan gesture).
     void SetStrips(std::vector<MixerStripInfo> strips, float masterGain);
+    // New/Open replaces the session even while this persistent dock is in a
+    // gesture. Discard all transient state before pushing the new snapshot;
+    // reused track ids must not retain meters or receive the old gesture.
+    void ResetSession();
+    void SetProjectGeneration(int64 generation) { fProjectGeneration = generation; }
+    int64 ProjectGeneration() const { return fProjectGeneration; }
 
     // The strip state this rack is showing. Read by the functional test to
     // prove a drag elsewhere (the timeline's header fader) has ALREADY reached
@@ -176,6 +201,29 @@ public:
     // The master gain the rack is showing (the same observable for the master
     // fader: the model's value, as this window last heard it).
     float MasterGain() const { return fMasterGain; }
+    // The same snapshot and latch state DrawStrip consumes. Readers hold the
+    // host window's lock, just as for Strips() and MasterGain().
+    std::pair<float, float> PeakFor(uint64 track) const {
+        const auto it = fPeaks.find(track);
+        return it == fPeaks.end() ? std::pair<float, float>{0.0f, 0.0f}
+                                 : it->second;
+    }
+    std::pair<float, float> MasterPeaks() const { return {fMasterL, fMasterR}; }
+    std::pair<float, float> MasterRms() const { return {fMasterRmsL, fMasterRmsR}; }
+    std::pair<float, float> HeldPeakFor(uint64 track) const {
+        const auto it = fMeter.find(track);
+        return it == fMeter.end() ? std::pair<float, float>{0.0f, 0.0f}
+                                 : std::pair<float, float>{it->second.holdL.Frac(),
+                                                           it->second.holdR.Frac()};
+    }
+    bool ClipLatched(int strip) const {
+        if (strip == (int)fStrips.size())
+            return fMasterMeter.clipL.Clipped() || fMasterMeter.clipR.Clipped();
+        if (strip < 0 || strip >= (int)fStrips.size()) return false;
+        const auto it = fMeter.find(fStrips[(size_t)strip].trackId);
+        return it != fMeter.end()
+            && (it->second.clipL.Clipped() || it->second.clipR.Clipped());
+    }
 
     // The strip the keyboard drives: 0..Strips().size(), the last being the
     // master. Set by a click (with the selection it implies) and by Left/Right.
@@ -201,10 +249,14 @@ private:
 
     void  DrawStrip(int i, const MixerStripInfo* info, float gain,
                     float peakL, float peakR, bool master);
+    void  DrawStripMeters(int strip, float peakL, float peakR, bool master);
+    BRect MeterPaintRect(int strip) const;
+    uint64 fFullPaintCount = 0, fMeterPaintCount = 0;
     int   StripAt(BPoint where) const;   // -1 none, count == master
     void  ApplyStrip(int i);
     void  PostSendLevel(int i, int index, float level);   // one send (M3.4)
     void  Post(uint32 what, uint64 track);   // section-button message helper
+    void  SendIntent(BMessage& message);     // stamps the snapshot's session
     // The strip-level edit funnel: post the changed gain, then repaint. Shared
     // by the fader drag, the wheel and the keyboard so all three land the same
     // one undoable edit.
@@ -214,6 +266,9 @@ private:
     bool  WheelAdjust(BPoint where, float dy);
     void  ClearClipLamps(int i);     // a click on a strip's lamp
     void  LayoutBar();
+    void  UpdatePointer(BPoint where);
+    std::string fPointerHelp;
+    int fPointerCursor = -1;
 
     // Rows the insert block reserves. Every strip reserves the SAME number --
     // the largest any strip needs -- so the pan knobs, faders and meters stay on
@@ -260,6 +315,7 @@ private:
     float      fMasterL = 0.0f, fMasterR = 0.0f;
     float      fMasterRmsL = -1.0f, fMasterRmsR = -1.0f;
     BMessenger fApply;
+    int64      fProjectGeneration = 0;  // 0 preserves unstamped legacy callers
     int        fFxRows = 1;
     int        fSendRows = 0;
     int        fCurStrip = 0;        // the keyboard's strip (count == master)
@@ -290,7 +346,7 @@ private:
 class MixerWindow : public BWindow {
 public:
     MixerWindow(BRect frame, std::vector<MixerStripInfo> strips,
-                float masterGain, BMessenger apply);
+                float masterGain, BMessenger apply, int64 projectGeneration = 0);
     void MessageReceived(BMessage* msg) override;
     void DispatchMessage(BMessage* msg, BHandler* h) override;  // spacebar -> transport
     // Fit the frame to the screen: a rack wider than the display used to put

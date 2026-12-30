@@ -66,6 +66,7 @@ class SampleBrowserView;
 class PluginBrowserView;
 class PianoRollView;
 class MeterView;
+class MixerStripsView;
 class DawButton;
 
 // Message ids that are part of the app's wiring rather than MainWindow's
@@ -109,8 +110,13 @@ constexpr uint32 MSG_MARKER_LANE      = 'mkln';
 // Track > Duplicate Track (the whole track, with fresh clip ids).
 constexpr uint32 MSG_DUPLICATE_TRACK  = 'dptr';
 // The dock's segmented control -> the window (T2): int32 "index" is the page
-// to show (0 Editor, 1 Samples, 2 Plugins).
+// to show (0 Editor, 3 Mixer; legacy 1/2 select the side browser).
 constexpr uint32 MSG_DOCK_PAGE        = 'dkpg';
+constexpr uint32 MSG_DOCK_MIXER       = 'dkmx';
+constexpr uint32 MSG_BROWSER_PAGE     = 'brpg';
+constexpr uint32 MSG_TOGGLE_BROWSER   = 'tbrw';
+constexpr uint32 MSG_POP_OUT_BROWSER  = 'pbrw';
+constexpr uint32 MSG_DOCK_SELECT      = 'dksl';
 // MainWindow -> itself, a moment after a file panel is shown: the panel builds
 // its views after Show() returns, so the themed colours go on a second time.
 constexpr uint32 MSG_THEME_STOCK      = 'thst';
@@ -135,6 +141,10 @@ public:
     // background and the transport bar's readouts); the walker invalidates the
     // rest, which draw from the tokens (T1).
     void ApplyTheme() override;
+    bool BrowserShown() const { return fBrowserShown; }
+    int BrowserPage() const { return fBrowserPage; }
+    int DockPage() const { return fDockPage; }
+    int64 ProjectGeneration() const { return (int64)fScope.Current(); }
     // Switch the whole process — tokens, control look and every open window —
     // and remember it. The View menu and the functional test both land here.
     void SetThemeMode(ThemeMode mode);
@@ -327,7 +337,8 @@ private:
     void PushFxMeters();             // engine fx meters -> effects window
     void PushChainToFxWindow(TrackId tid);   // model's chain -> open panel
     void PushFxParams();             // engine insert values -> native editor
-    void LayoutTransportBar();       // fit the bar's controls to its width
+    void LayoutTransportBar();
+    void SyncMasterControl();       // fit the bar's controls to its width
     void ValidateFxWatch();          // keep a live editor pointed at ITS insert
     void CloseFxEditors();           // project is going away: close them all
     void FlushFxEditors();           // before a save: commit what they wrote
@@ -399,6 +410,18 @@ private:
     BMenuItem*      fDupTrackItem  = nullptr;   // Track > Duplicate Track (M2.6)
     BMenuItem*      fInspectorItem = nullptr;   // View > Inspector (I)
     BMenuItem*      fDockItem      = nullptr;   // View > Editor & Browsers (J)
+    BMenuItem*      fBrowserItem   = nullptr;
+    float           fUiLayoutScale = 0.0f;
+    BSplitView*     fWorkspaceSplit = nullptr;  // arrangement/editor | browser
+    BGroupView*     fBrowserPane = nullptr;
+    BGroupView*     fBrowserBody = nullptr;
+    DawSegments*   fBrowserSegments = nullptr;
+    BStringView*   fBrowserTitle = nullptr;
+    bool           fBrowserShown = false;
+    int            fBrowserPage = 1;
+    void SetBrowserShown(bool shown);
+    void SetBrowserPage(int page);
+    void PopOutBrowser();
     BSplitView*     fPaneSplit = nullptr;   // inspector | timeline
     BSplitView*     fRootSplit = nullptr;   // the panes over the dock
     BView*          fDock      = nullptr;   // header strip over the body
@@ -408,14 +431,15 @@ private:
     BStringView*    fDockHint   = nullptr;   // its text (re-coloured on a mode switch)
     DawButton*      fDockPop    = nullptr;   // Pop out (only with a region)
     PianoRollView*  fDockRoll   = nullptr;   // the docked MIDI editor, or null
+    MixerStripsView* fDockMixer = nullptr;
     TrackId         fDockTrack  = kInvalidTrackId;
     ClipId          fDockClip   = kInvalidClipId;
     bool            fInspectorShown = true;
     void SetInspectorShown(bool shown);
+    void FitInspectorToWorkspace();
     void SetDockShown(bool shown);
-    // The dock's pages (T2). The body holds ONE of them: the piano roll (or its
-    // hint), a sample browser, or the plugin browser. Switching shows the dock,
-    // so "add an effect" and "browse samples" land where the content is.
+    // The bottom pane holds the piano roll (or its hint) or console.
+    // Browser pages occupy the independent right pane.
     void SetDockPage(int page);
     void PopOutDockPage();   // the showing page becomes its own window
     // The markers window (M2.7): show and activate the one that exists, or
@@ -446,7 +470,7 @@ private:
     // Every window whose content is addressed by track id, closed because the
     // project was replaced (see the definition).
     void CloseTrackWindows();
-    enum { kDockEditor = 0, kDockSamples = 1, kDockPlugins = 2 };
+    enum { kDockEditor = 0, kDockSamples = 1, kDockPlugins = 2, kDockMixer = 3 };
     // Show a browser page, pointed at `track` when it is a plugin browser (the
     // chain a choice will be added to). kInvalidTrackId leaves it as it is.
     void ShowDockBrowser(int page, TrackId track = kInvalidTrackId);
@@ -599,16 +623,18 @@ private:
         int         fx = -1;
         int         slot = -1;                // engine watch slot
         uint32_t    gen = 0;                  // last frame pushed to it
+        uint64_t    audioEpoch = 0;           // rejects old insert/engine audio
         // Last frame pushed from the MODEL, for the case with no engine at all
         // (nothing played yet): then the model is the only source of truth.
         std::vector<float> pushed;
     };
     std::vector<FxEntry> fFxWatches;
+    uint64_t fFxAudioEpoch = 0;
     std::vector<FxWatch> FxWatchSnapshot() const;   // for the kit-free rules
     void PushFxParamsFromModel(FxEntry& w);   // ... or the model, with no engine
     FxChainView FxChainFor(const FxWatch& w) const; // the chain one entry names
 
-    void ApplyFxWatchToEngine(const FxEntry& w); // program the engine for one
+    void ApplyFxWatchToEngine(FxEntry& w); // program the engine for one
     void ReapplyFxWatches();                     // after an engine rebuild
     void PublishFxParamsNow();                   // stopped transport: publish
     // Open a plugin's own editor for an insert, resolving it against the MODEL

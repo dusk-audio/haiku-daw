@@ -296,8 +296,14 @@ public:
     Frame FrameAtXForTest(float x) const { return XToFrame(x); }
     float XForFrameForTest(Frame f) const { return FrameToX(f); }
     float LaneValueYForTest(int value) const { return CcValueToY(value); }
+    float PitchCenterYForTest(int pitch) const { return PitchToY(pitch) + RowH() * 0.5f; }
+    float GridTopForTest() const { return GridTop(); }
+    BRect NoteAreaForTest() const {
+        return BRect(KbdW(), GridTop(), Bounds().right, VelLaneTop());
+    }
 
     void Draw(BRect update) override;
+    void FrameResized(float width, float height) override;
     void MouseDown(BPoint where) override;
     void MouseMoved(BPoint where, uint32 transit, const BMessage* drag) override;
     void MouseUp(BPoint where) override;
@@ -330,6 +336,9 @@ private:
     float RowH() const;         // pixels per semitone
     float LaneH() const;        // the bottom lane's height
     float ToolbarH() const;     // the tool strip's height
+    float RulerH() const;       // bar numbers, separate from the pitch rows
+    float GridTop() const;      // note/keyboard origin below both fixed strips
+    void  CenterNotePitches();  // initial viewport, preserving later user scroll
     BRect ToolRect(int i) const;
     BRect GridRect() const;
     BRect ZoomOutRect() const;
@@ -443,6 +452,8 @@ private:
     Frame  fScrollFrame    = 0;
     bool   fFollow         = true;  // M2.2: scroll to keep the playhead in view
     int    fTopPitch       = 96;   // highest pitch row at the top
+    float  fPitchRowH      = 12.0f; // fitted design pixels, bounded to 8..12
+    bool   fAutoPitchFit = true; // follows layout until the first editor interaction
     Frame  fPlayhead       = -1;   // absolute frames; <0 = hidden ("tapehead")
 
     void ZoomBy(double factor);    // horizontal zoom about the view

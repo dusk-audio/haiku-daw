@@ -29,6 +29,7 @@
 #include "../app/AppSettings.h"
 #include "RenameWindow.h"
 #include "UiMetrics.h"
+#include "TrackInputs.h"
 #include "widgets/DawButton.h"      // the kit (M1.3)
 #include "widgets/DawSlider.h"
 #include "widgets/DawTextField.h"
@@ -153,7 +154,11 @@ static const TrackId kMasterFxTarget = ~(TrackId)0;
 class PaneHeader : public BView, public ThemeAware {
 public:
     // The strip's colour is cached, so it is re-taken on a mode switch (T1).
-    void ApplyTheme() override { SetViewColor(ColHeader()); }
+    void ApplyTheme() override {
+        SetViewColor(ColHeader());
+        SetExplicitMinSize(BSize(B_SIZE_UNSET, Themed(30.0f)));
+        SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Themed(30.0f)));
+    }
 
     explicit PaneHeader(const char* name)
         : BView(name, B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE) {
@@ -161,8 +166,6 @@ public:
         BGroupLayout* g = new BGroupLayout(B_HORIZONTAL, Themed(4.0f));
         SetLayout(g);
         g->SetInsets(Themed(10.0f), Themed(3.0f), Themed(4.0f), Themed(4.0f));
-        SetExplicitMinSize(BSize(B_SIZE_UNSET, Themed(26.0f)));
-        SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Themed(26.0f)));
     }
     void Draw(BRect) override {
         const BRect b = Bounds();
@@ -243,15 +246,16 @@ static std::vector<MixerStripInfo> BuildMixerStrips(const Project& p,
             MixerSendInfo si;
             si.level = send.level;
             if (const Track* dest = p.FindTrack(send.dest))
-                si.label = dest->name.substr(0, 4);
+                si.label = dest->name;
             else
                 si.label = "?";
             s.sends.push_back(std::move(si));
         }
         s.hasInput = t.input.kind != InputSource::kNone;
+        s.inputLabel = InputShortLabel(t.input);
         if (t.output == kInvalidTrackId) s.outLabel = "Mst";
         else if (const Track* bt = p.FindTrack(t.output))
-            s.outLabel = bt->name.substr(0, 6);
+            s.outLabel = bt->name;
         else s.outLabel = "Bus";
         strips.push_back(std::move(s));
     }
@@ -292,6 +296,7 @@ static void AddMixerStripsPayload(BMessage& m, const Project& p,
         m.AddBool("ph", s.phaseInvert);
         m.AddInt32("sg", s.soloGroup);
         m.AddBool("hi", s.hasInput);    m.AddString("ol", s.outLabel.c_str());
+        m.AddString("il", s.inputLabel.c_str());
         m.AddInt32("am", s.autoMode);   // the Auto button's lamp
     }
     m.AddFloat("mg", p.masterGain);
@@ -313,7 +318,11 @@ static constexpr bigtime_t kPulseInterval = 16000;   // ~60 Hz, microseconds
 // Linux host, where none of this can be built.
 struct MainWindow::EditorHandle : public FxWatchEditor {
     BMessenger msgr;
-    explicit EditorHandle(const BMessenger& m) : msgr(m) {}
+    std::unique_ptr<FxAudioBlock[]> audioBatch;
+    uint64_t audioSerial = 0;
+    bool audioPending = false; // main-window looper only
+    explicit EditorHandle(const BMessenger& m)
+        : msgr(m), audioBatch(new FxAudioBlock[FxAudioQueue::kCapacity]) {}
     bool Alive() const override { return msgr.IsValid(); }
     void AskToClose() override { msgr.SendMessage(B_QUIT_REQUESTED); }
     void InsertMoved(TrackId track, int fx) override {
@@ -326,6 +335,31 @@ struct MainWindow::EditorHandle : public FxWatchEditor {
         BMessage m(kMsgFxParams);
         for (int i = 0; i < count; i++) m.AddFloat("v", values[i]);
         msgr.SendMessage(&m);
+    }
+    void ResetAudio(uint64_t epoch) {
+        BMessage m(kMsgFxAudio);
+        m.AddInt64("epoch", (int64)epoch);
+        msgr.SendMessage(&m, (BHandler*)nullptr, 0);
+    }
+    void PumpAudio(Engine& engine, int slot, uint64_t epoch) {
+        // Same-team BMessenger delivery bypasses port capacity and directly
+        // appends to an unbounded BMessageQueue. A timeout alone is not a
+        // bound: require acknowledgment before sending another batch.
+        if (audioPending) return;
+        int count = 0;
+        while (count < (int)FxAudioQueue::kCapacity
+            && engine.WatchedFxAudio(slot, audioBatch[count])) count++;
+        if (count == 0) return;
+        BMessage m(kMsgFxAudio);
+        m.AddInt64("epoch", (int64)epoch);
+        m.AddInt64("serial", (int64)++audioSerial);
+        m.AddData("audio", B_RAW_TYPE, audioBatch.get(), count * sizeof(FxAudioBlock));
+        audioPending = true;
+        if (msgr.SendMessage(&m, (BHandler*)nullptr, 0) != B_OK)
+            audioPending = false;
+    }
+    void AckAudio(uint64_t serial) {
+        if (serial == audioSerial) audioPending = false;
     }
 };
 
@@ -462,10 +496,10 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     BMenu* helpMenu = new BMenu("Help");
     helpMenu->AddItem(new ThemedMenuItem("About Haiku DAW" B_UTF8_ELLIPSIS,
                                     new BMessage(MSG_ABOUT)));
-    menuBar->AddItem(new ThemedMenuItem(helpMenu));
 
     BMenu* viewMenu = new BMenu("View");
     viewMenu->AddItem(new ThemedMenuItem("Mixer", new BMessage(MSG_MIXER)));
+    viewMenu->AddItem(new ThemedMenuItem("Docked Mixer", new BMessage(MSG_DOCK_MIXER)));
     // The markers list (M2.7): a locations window of its own, single-instance
     // like the mixer.
     viewMenu->AddItem(new ThemedMenuItem("Markers", new BMessage(MSG_MARKERS),
@@ -482,8 +516,10 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     fInspectorItem = new ThemedMenuItem("Inspector", new BMessage(MSG_TOGGLE_INSPECTOR), 'I');
     fInspectorItem->SetMarked(true);
     viewMenu->AddItem(fInspectorItem);
-    fDockItem = new ThemedMenuItem("Editor & Browsers", new BMessage(MSG_TOGGLE_DOCK), 'J');
+    fDockItem = new ThemedMenuItem("Editor & Mixer", new BMessage(MSG_TOGGLE_DOCK), 'J');
     viewMenu->AddItem(fDockItem);
+    fBrowserItem = new ThemedMenuItem("Browser", new BMessage(MSG_TOGGLE_BROWSER), 'B');
+    viewMenu->AddItem(fBrowserItem);
     // (Dark Mode moved into the Preferences window (M3.5), which is where the
     // theme package promised it would land; MSG_THEME_MODE is unchanged and
     // the window posts it.)
@@ -511,6 +547,7 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     fMetItem->SetMarked(fTransportCtl.fMetronome);
     audioMenu->AddItem(fMetItem);
     menuBar->AddItem(new ThemedMenuItem(audioMenu));
+    menuBar->AddItem(new ThemedMenuItem(helpMenu));
 
     // --- Transport bar (below the menu, M3.1) ---
     // The bar draws its own buttons, the LCD well and the status line; the
@@ -539,21 +576,14 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
                                     barRect.bottom - Themed(4)),
                               "vollbl", "Vol");
     bar->AddChild(fVolLbl);
-    // NOTE (package 52, item G): this slider does NOT show its value, and it is
-    // the one control in the app that G names which could not be given one. A
-    // BSlider that has value text reserves a text line ABOVE its bar (the bar's
-    // frame moves down by a font height), and this row is 20 px tall in a 54 px
-    // bar whose rows above it are full: the text would push the trough and its
-    // handle out of the view entirely. Widening the bar's rows is the transport
-    // bar's own layout (M3.1/M3.3), not this package's; the mixer's master strip
-    // -- the same fader -- has shown its level in dB since M3.4, and that is
-    // where a master level is read.
-    fMaster = new BSlider(BRect(Themed(634), Themed(33), Themed(760),
-                                barRect.bottom - Themed(3)),
-                          "master", NULL, new BMessage(MSG_MASTER),
-                          0, 150, B_HORIZONTAL);
+    auto* masterSlider = new DawSlider(
+        BRect(Themed(634), Themed(35), Themed(760), barRect.bottom - Themed(3)),
+        "master", nullptr, new BMessage(MSG_MASTER), 0, 1000, B_HORIZONTAL);
+    masterSlider->SetDefaultValue((int32)std::lround(GainToFaderFrac(1.0f) * 1000));
+    masterSlider->SetToolTip("Master output level — Shift for fine adjustment; double-click for 0 dB");
+    fMaster = masterSlider;
     fMaster->SetModificationMessage(new BMessage(MSG_MASTER));
-    fMaster->SetValue((int32)(fProject->masterGain * 100.0f));
+    SyncMasterControl();
     bar->AddChild(fMaster);
 
     // "BPM" label + tempo field (affects grid/snap + metronome on the next
@@ -609,7 +639,8 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     // timeline's width became the window's floor -- the window could not be
     // made narrower again once it had been wide, and on a small screen its
     // right end (the dock's own Pop out and x) sat off the screen entirely.
-    fInspector->SetExplicitMinSize(BSize(Themed(120.0f), Themed(80.0f)));
+    fInspector->SetExplicitMinSize(BSize(Themed(168.0f), Themed(160.0f)));
+    fInspector->SetExplicitPreferredSize(BSize(InspectorWidth(), B_SIZE_UNSET));
     // ...and the timeline's is the arrange tool strip (M2.3) plus a little: the
     // strip is drawn inside the timeline, so a narrower pane would clip its own
     // buttons. The height keeps the tool strip + ruler + one lane usable.
@@ -631,10 +662,10 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
         // The page switch lives in the strip (UI_GUIDELINES §4: no tab bar for
         // this) -- the pages are Editor, Samples and Plugins, and the title
         // beside it names what the current one holds.
-        static const char* const kPages[] = { "Editor", "Samples", "Plugins" };
-        fDockSegments = new DawSegments("dockpages", kPages, 3,
-                                        new BMessage(MSG_DOCK_PAGE));
-        fDockSegments->SetSelected(fDockPage);
+        static const char* const kPages[] = { "Editor", "Mixer" };
+        fDockSegments = new DawSegments("dockpages", kPages, 2,
+                                        new BMessage(MSG_DOCK_SELECT));
+        fDockSegments->SetSelected(0);
         // Exactly as wide as its labels need: the strip's other controls (the
         // title, Pop out, the x) come first in the layout's list of things that
         // must fit, and a segmented control that stretched pushed them off the
@@ -679,7 +710,8 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     fDock->GetLayout()->AddView(fEditorPane);
     // Room for a usable editor: a pane dragged smaller than this is a header
     // and a sliver, which is the look this replaces. Hiding it is J or the x.
-    fDock->SetExplicitMinSize(BSize(B_SIZE_UNSET, Themed(160.0f)));
+    fDock->SetExplicitMinSize(BSize(B_SIZE_UNSET, Themed(230.0f)));
+    fDock->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, Themed(300.0f)));
 
     // Thin dividers with a few pixels to grab (DawControlLook draws them).
     fRootSplit = new BSplitView(B_VERTICAL, 0.0f);
@@ -687,10 +719,37 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     fPaneSplit->SetSplitterSize(Themed(5.0f));
     fRootSplit->AddChild(fPaneSplit, 1.0f);   // the dock joins on demand
 
+    fBrowserPane = new BGroupView("browser", B_VERTICAL, 0.0f);
+    PaneHeader* browserHead = new PaneHeader("browserhead");
+    static const char* const browserPages[] = { "Samples", "Plugins" };
+    fBrowserSegments = new DawSegments("browserpages", browserPages, 2,
+                                       new BMessage(MSG_BROWSER_PAGE));
+    browserHead->GetLayout()->AddView(fBrowserSegments);
+    browserHead->GetLayout()->AddItem(BSpaceLayoutItem::CreateGlue());
+    browserHead->GetLayout()->AddView(
+        HeaderButton("browserpop", "Pop out", MSG_POP_OUT_BROWSER));
+    browserHead->GetLayout()->AddView(
+        HeaderButton("browserclose", "\xC3\x97", MSG_TOGGLE_BROWSER));
+    fBrowserPane->GroupLayout()->AddView(browserHead);
+    fBrowserTitle = new BStringView("browsertitle", "Samples");
+    BFont browserFont = ThemeFontBold();
+    fBrowserTitle->SetFont(&browserFont);
+    fBrowserTitle->SetTruncation(B_TRUNCATE_END);
+    fBrowserTitle->SetExplicitMinSize(BSize(0, Themed(24.0f)));
+    fBrowserTitle->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Themed(24.0f)));
+    fBrowserPane->GroupLayout()->AddView(fBrowserTitle);
+    fBrowserBody = new BGroupView("browserbody", B_VERTICAL, 0.0f);
+    fBrowserPane->GroupLayout()->AddView(fBrowserBody, 1.0f);
+    fBrowserPane->SetExplicitMinSize(BSize(Themed(220.0f), Themed(160.0f)));
+    fBrowserPane->SetExplicitPreferredSize(BSize(Themed(260.0f), B_SIZE_UNSET));
+    fWorkspaceSplit = new BSplitView(B_HORIZONTAL, 0.0f);
+    fWorkspaceSplit->SetSplitterSize(Themed(5.0f));
+    fWorkspaceSplit->AddChild(fRootSplit, 1.0f);
+
     BLayoutBuilder::Group<>(this, B_VERTICAL, 0.0f)
         .Add(menuBar)
         .Add(bar)
-        .Add(fRootSplit)
+        .Add(fWorkspaceSplit)
         .End();
 
     // Every colour the bar and the dock keep is taken in one place, so a mode
@@ -708,7 +767,7 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     // Below this the bar has nothing left to hide: the transport controls, the
     // time readout and the meter need the room, and a window that clipped them
     // would be showing a fault rather than a small window.
-    SetSizeLimits(620.0f, 32767.0f, 300.0f, 32767.0f);
+    FitInspectorToWorkspace();
     // Autosave for crash recovery at the preference's interval (M3.5; 30 s
     // unless the user chose otherwise, and off when they chose 0). LoadSettings
     // above has already put the interval in place; check for a leftover once
@@ -741,6 +800,17 @@ MainWindow::~MainWindow() {
     delete fImportPanel;
     delete fMidiImportPanel;
     delete fMidiExportPanel;
+    // Hidden panes and inactive pages have left the window tree. Their
+    // current children remain owned by them; release only detached roots,
+    // processing page views before the containers that may own them.
+    for (BView* view : { static_cast<BView*>(fDockRoll), fDockEmpty,
+                        static_cast<BView*>(fDockMixer),
+                        static_cast<BView*>(fDockSamples),
+                        static_cast<BView*>(fDockPlugins),
+                        static_cast<BView*>(fInspector), fDock,
+                        static_cast<BView*>(fBrowserPane) }) {
+        if (view && !view->Parent()) delete view;
+    }
     // fTransportCtl.fEngine / fRecCtl.fRecorder destructors stop their threads.
 }
 
@@ -780,6 +850,15 @@ void MainWindow::DispatchMessage(BMessage* message, BHandler* handler) {
         // while docked. Keys the roll does not use (Space, R, Home ...) are
         // untouched and keep going wherever the map sends them.
         if (!(mods & B_COMMAND_KEY) && haveBytes) {
+            if (fDockMixer && focus == fDockMixer) {
+                const unsigned char c = (unsigned char)bytes[0];
+                if (c == B_LEFT_ARROW || c == B_RIGHT_ARROW || c == B_UP_ARROW
+                    || c == B_DOWN_ARROW || c == 'm' || c == 'M'
+                    || c == 's' || c == 'S' || c == 'r' || c == 'R') {
+                    fDockMixer->KeyDown(bytes, 1);
+                    return;
+                }
+            }
             PianoRollView* docked = FocusedRoll();
             if (docked != nullptr && RollEditorKey(bytes[0])) {
                 docked->KeyDown(bytes, 1);
@@ -811,6 +890,11 @@ void MainWindow::DispatchMessage(BMessage* message, BHandler* handler) {
 }
 
 void MainWindow::MessageReceived(BMessage* msg) {
+    // A console intent can already be queued when New/Open replaces IDs.
+    // Ignore its old project address before any track/master edit is applied.
+    int64 generation = 0;
+    if (msg->FindInt64("ui_project", &generation) == B_OK
+        && generation != (int64)fScope.Current()) return;
     switch (msg->what) {
         case MSG_PLAY:
             fTransportCtl.StartPlayback();
@@ -1044,6 +1128,24 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // what it needs (see PluginBrowserView::PostChoice).
             SetTransportStatus("Select a track first");
             break;
+        case kMsgPluginChosen: {
+            int64 tid = 0; int32 type = 0; const char* name = nullptr;
+            if (msg->FindInt64("track", &tid) != B_OK
+                || msg->FindInt32("type", &type) != B_OK
+                || type < 0 || type > kMaxEffectTypeId) break;
+            Track* t = fProject->FindTrack((TrackId)tid);
+            if (!t) break;
+            msg->FindString("name", &name);
+            auto chain = t->fx;
+            chain.push_back(MakeInsertDesc((EffectType)type, name ? name : ""));
+            if (fStack->Execute(std::make_unique<SetFxCommand>(t->id, false,
+                                                            std::move(chain)),
+                                *fProject)) {
+                SyncFxToEngine();
+                PostMessage(kMsgUiRefresh);
+            }
+            break;
+        }
 
         case MSG_THEME_MODE:
             // Toggle the look. It was the View menu's Dark Mode item; that
@@ -1103,6 +1205,28 @@ void MainWindow::MessageReceived(BMessage* msg) {
 
         case MSG_TOGGLE_DOCK:
             SetDockShown(fDock == nullptr || fDock->Parent() == nullptr);
+            break;
+        case MSG_DOCK_SELECT: {
+            int32 page = 0; msg->FindInt32("index", &page);
+            SetDockPage(page == 1 ? kDockMixer : kDockEditor);
+            SetDockShown(true);
+            break;
+        }
+        case MSG_DOCK_MIXER:
+            SetDockPage(kDockMixer);
+            SetDockShown(true);
+            break;
+        case MSG_TOGGLE_BROWSER:
+            if (!fBrowserShown) SetBrowserPage(fBrowserPage);
+            SetBrowserShown(!fBrowserShown);
+            break;
+        case MSG_BROWSER_PAGE: {
+            int32 page = 0; msg->FindInt32("index", &page);
+            SetBrowserPage(page == 1 ? kDockPlugins : kDockSamples);
+            break;
+        }
+        case MSG_POP_OUT_BROWSER:
+            PopOutBrowser();
             break;
         case MSG_FOLLOW: {
             const bool on = !(fFollowItem && fFollowItem->IsMarked());
@@ -1290,12 +1414,12 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 // The window is gone (its messenger is dead): fall through and
                 // make a new one.
             }
-            const float ww = 24 + (strips.size() + 1) * (96 + 4);   // + master
+            const float ww = Themed(24 + (strips.size() + 1) * (128 + 4));
             // Tall enough for the strip, including the insert block: four insert
             // rows cost ~60 px that the old single "FX n" button did not.
             BRect wr(120, 90, 120 + ww, 90 + 620);
             MixerWindow* mx = new MixerWindow(wr, strips, fProject->masterGain,
-                                              BMessenger(this));
+                                              BMessenger(this), (int64)fScope.Current());
             fMixerMsgr = BMessenger(mx);
             fMixerScope = fScope.Current();   // which project it is addressed to
             // The rack is a snapshot of the track layout: record what it was
@@ -1501,7 +1625,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
                     UpdateTitle();
                 }
             }
-            if (fMaster) fMaster->SetValue((int32)(fProject->masterGain * 100.0f));
+            SyncMasterControl();
             break;
         case kMsgApplyNotes: {
             // A PianoRoll posts one region's edited note list (clip-relative).
@@ -1792,6 +1916,16 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 PushChainToFxWindow((TrackId)tid);
                 fTimeline->Invalidate();
             }
+            break;
+        }
+        case kMsgFxAudioAck: {
+            BMessenger editor;
+            int64 serial = 0;
+            if (msg->FindMessenger("editor", &editor) != B_OK
+                || msg->FindInt64("serial", &serial) != B_OK) break;
+            for (FxEntry& watch : fFxWatches)
+                if (watch.editor && watch.editor->msgr == editor)
+                    watch.editor->AckAudio((uint64_t)serial);
             break;
         }
         case kMsgFxWatch: {
@@ -2145,7 +2279,8 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // into one undo step. The engine still reads project.masterGain
             // each poll, so the move is heard while the slider moves.
             fStack->Execute(std::make_unique<SetMasterGainCommand>(
-                                (float)(fMaster->Value() / 100.0)), *fProject);
+                                FaderFracToGain(fMaster->Value() / 1000.0f)), *fProject);
+            SyncMasterControl();
             UpdateTitle();
             break;
         // Undo/redo can change anything the running engine was built from — an
@@ -2583,6 +2718,17 @@ void MainWindow::MessageReceived(BMessage* msg) {
 // to overlap: the loudness numbers first, then the tempo field, then the master
 // slider (the mixer window still has it). The transport controls, the time
 // readout and the meter are never hidden.
+void MainWindow::SyncMasterControl() {
+    if (fMaster) fMaster->SetValue((int32)std::lround(GainToFaderFrac(fProject->masterGain) * 1000));
+    if (fVolLbl) {
+        char text[40];
+        if (fProject->masterGain <= 0) std::snprintf(text, sizeof(text), "Master -inf dB");
+        else std::snprintf(text, sizeof(text), "Master %+.1f dB", 20 * std::log10(fProject->masterGain));
+        fVolLbl->SetText(text);
+        BFont font = ThemeFontSmall(); fVolLbl->SetFont(&font);
+    }
+}
+
 void MainWindow::LayoutTransportBar() {
     if (!fTransport) return;
     float W = fTransport->Bounds().right + 1.0f;
@@ -2605,9 +2751,9 @@ void MainWindow::LayoutTransportBar() {
     const float kLoudW   = Themed(136.0f);
     const float kFieldW  = Themed(66.0f);    // the tempo field
     const float kBpmLblW = Themed(34.0f);
-    const float kVolLblW = Themed(30.0f);
+    const float kVolLblW = Themed(86.0f);
     const float kSliderW = Themed(126.0f);   // the master volume
-    const float kClusterL = Themed(602.0f);  // the right cluster's own left edge
+    const float kClusterL = fTransport->TimeWellRect().right + Themed(12.0f);
 
     if (fMeter) {
         // Placed AND sized: the meter is built before the theme scale is known
@@ -2638,13 +2784,14 @@ void MainWindow::LayoutTransportBar() {
     // loudness readout. Each is placed only when what is left of it still
     // clears the LCD's own right edge -- a readout that does not fit is
     // dropped rather than drawn over the position.
-    const float kLcdR = Themed(590.0f);
+    const float kLcdR = fTransport->TimeWellRect().right;
     float aRight = rightEdge;
     const bool showBpm = aRight - kFieldW - kBpmLblW >= kClusterL;
     if (showBpm) {
         fTempo->MoveTo(aRight - kFieldW, Themed(9.0f));
         fTempo->ResizeTo(kFieldW, Themed(20.0f));
         fBpmLbl->MoveTo(aRight - kFieldW - kBpmLblW, Themed(10.0f));
+        fBpmLbl->ResizeTo(kBpmLblW, Themed(20.0f));
     }
     setVisible(fBpmShown, showBpm, { fBpmLbl, fTempo });
     aRight -= showBpm ? (kFieldW + kBpmLblW + kGap) : 0.0f;
@@ -2661,9 +2808,10 @@ void MainWindow::LayoutTransportBar() {
     // which is what makes it droppable on a narrow window.
     const bool showVol = rightEdge - kSliderW - kVolLblW >= kClusterL;
     if (showVol) {
-        fMaster->MoveTo(rightEdge - kSliderW, Themed(33.0f));
+        fMaster->MoveTo(rightEdge - kSliderW, Themed(35.0f));
         fMaster->ResizeTo(kSliderW, Themed(20.0f));
         fVolLbl->MoveTo(rightEdge - kSliderW - kVolLblW, Themed(35.0f));
+        fVolLbl->ResizeTo(kVolLblW, Themed(22.0f));
     }
     setVisible(fVolShown, showVol, { fVolLbl, fMaster });
 
@@ -2679,18 +2827,48 @@ void MainWindow::LayoutTransportBar() {
 // its 60 Hz meter updates stop painting into a collapsed column.
 void MainWindow::SetInspectorShown(bool shown) {
     fInspectorShown = shown;
-    // The item LEAVES the split when hidden: a collapsed BSplitView item keeps
-    // its preferred size in this Haiku, which left an empty strip where the
-    // inspector used to be. Removing it hands the width back to the timeline,
-    // and re-adding puts it back where it was.
-    if (fPaneSplit != nullptr && fInspector != nullptr) {
-        if (shown && fInspector->Parent() == nullptr)
-            fPaneSplit->AddChild(0, fInspector, 0.0f);
-        else if (!shown && fInspector->Parent() != nullptr)
-            fInspector->RemoveSelf();
+    FitInspectorToWorkspace();
+    if (fInspectorItem) fInspectorItem->SetMarked(shown);
+}
+
+void MainWindow::FitInspectorToWorkspace() {
+    if (!fPaneSplit || !fInspector) return;
+    // Preserve the requested visibility, but let the arrangement reclaim the
+    // column when a scaled dock/browser would exceed the screen's usable area.
+    // It returns automatically when the dock closes or the window has room.
+    BScreen screen(this);
+    const BRect usable = screen.Frame();
+    const bool docked = fDock && fDock->Parent();
+    const float menuHeight = KeyMenuBar() ? KeyMenuBar()->Bounds().Height() : 24.0f;
+    const float height = std::min(usable.Height() - 34.0f, Bounds().Height())
+                       - menuHeight - Themed(kDesignTransportH);
+    const float dockHeight = docked ? fDock->MinSize().Height() + Themed(5) : 0;
+    const float requiredHeight = Themed(264.0f) + dockHeight;
+    const float requiredWidth = Themed(168.0f + 296.0f + 5.0f
+                                      + (fBrowserShown ? 251.0f : 0.0f));
+    const bool shown = fInspectorShown && height >= requiredHeight
+                      && Bounds().Width() >= requiredWidth;
+    if (shown && !fInspector->Parent()) fPaneSplit->AddChild(0, fInspector, 0.0f);
+    else if (!shown && fInspector->Parent()) fInspector->RemoveSelf();
+    // The optional inspector can yield its space, but the editor/console must
+    // remain fully usable. Manual window limits do not automatically follow
+    // Layout Kit minima: a short window otherwise clips the console's bottom
+    // buttons and scrollbar while its child keeps the required height.
+    float workspaceHeight = fTimeline ? fTimeline->MinSize().Height() : Themed(80);
+    workspaceHeight += dockHeight;
+    float workspaceWidth = Themed(296);
+    if (fBrowserShown && fBrowserPane) {
+        workspaceHeight = std::max(workspaceHeight, fBrowserPane->MinSize().Height());
+        workspaceWidth += fBrowserPane->MinSize().Width() + Themed(5);
     }
-    if (fInspectorItem != nullptr) fInspectorItem->SetMarked(shown);
-    if (fTimeline != nullptr) fTimeline->Invalidate();
+    const float minWidth = std::max(620.0f, workspaceWidth + Themed(4));
+    const float minHeight = std::max(300.0f, menuHeight + Themed(kDesignTransportH)
+                                             + workspaceHeight + Themed(4));
+    float oldWidth, oldHeight;
+    GetSizeLimits(&oldWidth, nullptr, &oldHeight, nullptr);
+    if (std::fabs(oldWidth - minWidth) > .5f || std::fabs(oldHeight - minHeight) > .5f)
+        SetSizeLimits(minWidth, 32767.0f, minHeight, 32767.0f);
+    if (fTimeline) fTimeline->Invalidate();
 }
 
 // Show or hide the docked bottom pane, the same way and for the same reason.
@@ -2705,6 +2883,44 @@ void MainWindow::SetDockShown(bool shown) {
         fDock->RemoveSelf();
     }
     if (fDockItem != nullptr) fDockItem->SetMarked(shown);
+    FitInspectorToWorkspace();
+}
+
+void MainWindow::SetBrowserShown(bool shown) {
+    if (!fWorkspaceSplit || !fBrowserPane) return;
+    if (shown && !fBrowserPane->Parent()) {
+        fWorkspaceSplit->AddChild(fBrowserPane, 0.0f);
+        fWorkspaceSplit->SetCollapsible(1, false);
+    } else if (!shown && fBrowserPane->Parent()) {
+        fBrowserPane->RemoveSelf();
+    }
+    fBrowserShown = shown;
+    if (fBrowserItem) fBrowserItem->SetMarked(shown);
+    FitInspectorToWorkspace();
+}
+
+void MainWindow::SetBrowserPage(int page) {
+    if (page != kDockSamples && page != kDockPlugins) return;
+    fBrowserPage = page;
+    if (fDockSamples) fDockSamples->RemoveSelf();
+    if (fDockPlugins) fDockPlugins->RemoveSelf();
+    if (page == kDockSamples) {
+        if (!fDockSamples) fDockSamples = new SampleBrowserView(BMessenger(this));
+        fBrowserBody->GroupLayout()->AddView(fDockSamples, 1.0f);
+        fBrowserTitle->SetText("Sample library");
+    } else {
+        if (!fDockPlugins)
+            fDockPlugins = new PluginBrowserView(fSelTrack, BMessenger(this),
+                                                BMessenger(this));
+        else fDockPlugins->SetTrack(fSelTrack);
+        fBrowserBody->GroupLayout()->AddView(fDockPlugins, 1.0f);
+        BString title("Plugins \xE2\x80\x94 ");
+        const Track* t = fProject->FindTrack(fSelTrack);
+        if (t) title << "add to " << t->name.c_str();
+        else title << "select a track to add to";
+        fBrowserTitle->SetText(title.String());
+    }
+    if (fBrowserSegments) fBrowserSegments->SetSelected(page == kDockPlugins ? 1 : 0);
 }
 
 // Show the effects window on a track's chain (T2, single instance).
@@ -2893,8 +3109,8 @@ void MainWindow::SelectTrack(TrackId tid) {
     // switch uses, so the two cannot disagree. Deliberately not a SHOW: the
     // page follows the selection even while the dock is hidden -- switching to
     // the page would be re-opening a dock the user just closed (T2 review).
-    if (fDockPage == kDockPlugins && fDockPlugins != nullptr)
-        SetDockPage(kDockPlugins);
+    if (fBrowserPage == kDockPlugins && fDockPlugins != nullptr)
+        SetBrowserPage(kDockPlugins);
 }
 
 // Show one of the dock's pages (T2). The body holds exactly one view: leaving
@@ -2906,48 +3122,35 @@ void MainWindow::SelectTrack(TrackId tid) {
 // one the user closed every time the track selection moved (T2 review). The
 // callers that mean "show me this page" say so themselves.
 void MainWindow::SetDockPage(int page) {
-    if (page < kDockEditor || page > kDockPlugins) return;
+    if (page == kDockSamples || page == kDockPlugins) {
+        SetBrowserPage(page);
+        return;
+    }
+    if (page != kDockEditor && page != kDockMixer) return;
     fDockPage = page;
+    // Layout Kit sizes include both endpoints: 30px header + 260px console
+    // requires one additional device pixel at their shared boundary.
+    fDock->SetExplicitMinSize(BSize(B_SIZE_UNSET,
+        Themed(page == kDockMixer ? 290 : 260) + (page == kDockMixer ? 1.0f : 0.0f)));
 
     // Every page leaves the body first; each branch below adds its own back.
     if (fDockRoll != nullptr)    fDockRoll->RemoveSelf();
     if (fDockEmpty != nullptr)   fDockEmpty->RemoveSelf();
-    if (fDockSamples != nullptr) fDockSamples->RemoveSelf();
-    if (fDockPlugins != nullptr) fDockPlugins->RemoveSelf();
+    if (fDockMixer != nullptr)   fDockMixer->RemoveSelf();
 
     switch (page) {
-        case kDockSamples:
-            if (fDockSamples == nullptr)
-                fDockSamples = new SampleBrowserView(BMessenger(this));
-            fEditorPane->GroupLayout()->AddView(fDockSamples, 1.0f);
-            fDockTitle->SetText("Samples");
-            fDockPop->SetEnabled(true);     // into its own window
-            break;
-        case kDockPlugins:
-            if (fDockPlugins == nullptr)
-                fDockPlugins = new PluginBrowserView(fSelTrack,
-                                                     BMessenger(fInspector),
-                                                     BMessenger(this));
-            else
-                fDockPlugins->SetTrack(fSelTrack);
-            fEditorPane->GroupLayout()->AddView(fDockPlugins, 1.0f);
-            // Name the chain a pick will land in: the page adds to whichever
-            // track the inspector is pointed at, and that is not otherwise
-            // visible from the dock. With NO track selected the page cannot add
-            // anything -- say what it needs instead of "add to no track
-            // selected", which read as an error about a chain nobody named.
-            {
-                Track* t = fProject->FindTrack(fSelTrack);
-                BString title("Plugins \xE2\x80\x94 ");
-                if (t != nullptr) {
-                    title << "add to ";
-                    title << t->name.c_str();
-                } else {
-                    title << "select a track to add to";
-                }
-                fDockTitle->SetText(title.String());
+        case kDockMixer:
+            if (fDockMixer == nullptr) {
+                fDockMixer = new MixerStripsView(BRect(0, 0, 600, Themed(280)),
+                    BuildMixerStrips(*fProject, fTimeline), fProject->masterGain,
+                    BMessenger(this));
+                fDockMixer->SetName("dockedmixer");
+                fDockMixer->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, Themed(270)));
             }
+            fEditorPane->GroupLayout()->AddView(fDockMixer, 1.0f);
+            fDockTitle->SetText("Console");
             fDockPop->SetEnabled(true);
+            PushMixerStrips();
             break;
         default:
             if (fDockRoll != nullptr) {
@@ -2968,7 +3171,8 @@ void MainWindow::SetDockPage(int page) {
             }
             break;
     }
-    if (fDockSegments != nullptr) fDockSegments->SetSelected(page);
+    if (fDockSegments != nullptr) fDockSegments->SetSelected(page == kDockMixer ? 1 : 0);
+    FitInspectorToWorkspace();
 }
 
 // A browser page, asked for by name (View > Sample Browser, the mixer strip's
@@ -2979,8 +3183,8 @@ void MainWindow::SetDockPage(int page) {
 // how they drift (T2 review).
 void MainWindow::ShowDockBrowser(int page, TrackId track) {
     if (page == kDockPlugins && track != kInvalidTrackId) fSelTrack = track;
-    SetDockPage(page);
-    SetDockShown(true);
+    SetBrowserPage(page);
+    SetBrowserShown(true);
 }
 
 // Open the MIDI editor in the docked bottom pane (M1.4). The pane is a plain
@@ -3020,28 +3224,34 @@ void MainWindow::OpenDockedEditor(TrackId track, ClipId clip) {
 // Pop out: the page that is showing becomes its own window, and the dock goes
 // back to the editor page (its content stays alive, so switching back is free).
 void MainWindow::PopOutDockPage() {
-    if (fDockPage == kDockSamples) {
+    if (fDockPage == kDockMixer) {
+        PostMessage(MSG_MIXER);
+        SetDockShown(false);
+        return;
+    }
+    PopOutEditor();
+}
+
+void MainWindow::PopOutBrowser() {
+    if (fBrowserPage == kDockSamples) {
         BRect wr = BWindow::Frame();
         wr.OffsetBy(40, 40);
         wr.right = wr.left + 420; wr.bottom = wr.top + 380;
         (new SampleBrowser(wr, BMessenger(this)))->Show();
-        SetDockPage(kDockEditor);
-        SetDockShown(false);
+        SetBrowserShown(false);
         return;
     }
-    if (fDockPage == kDockPlugins) {
+    if (fBrowserPage == kDockPlugins) {
         BRect wr = BWindow::Frame();
         wr.OffsetBy(60, 60);
         wr.right = wr.left + 460; wr.bottom = wr.top + 400;
         // The window's choice still lands in the inspector, exactly as the
         // docked page's does: one handler for "turn a pick into a command".
-        (new PluginBrowser(wr, fSelTrack, BMessenger(fInspector),
+        (new PluginBrowser(wr, fSelTrack, BMessenger(this),
                            BMessenger(this)))->Show();
-        SetDockPage(kDockEditor);
-        SetDockShown(false);
+        SetBrowserShown(false);
         return;
     }
-    PopOutEditor();
 }
 
 // The docked editor becomes its own window. The window is the same PianoRoll
@@ -3096,8 +3306,6 @@ void MainWindow::ClearDockedEditor() {
     // The hint belongs to the editor page: emptying the roll while the SAMPLES
     // page is showing must not put the hint on top of it.
     if (fDockPage == kDockEditor) {
-        if (fDockSamples != nullptr) fDockSamples->RemoveSelf();
-        if (fDockPlugins != nullptr) fDockPlugins->RemoveSelf();
         if (fDockEmpty->Parent() == nullptr)
             fEditorPane->GroupLayout()->AddView(fDockEmpty, 1.0f);
         fDockTitle->SetText("Editor");
@@ -3107,6 +3315,7 @@ void MainWindow::ClearDockedEditor() {
 
 void MainWindow::FrameResized(float newWidth, float newHeight) {
     BWindow::FrameResized(newWidth, newHeight);
+    FitInspectorToWorkspace();
     // The panes are a layout's business now (M1.4); the transport bar's
     // CONTENTS are not a flow -- they are pinned offsets, so they still need
     // this. The views repaint themselves through the frame-change events.
@@ -3577,15 +3786,18 @@ void MainWindow::LoadFrom(const char* path, bool asRecovery) {
 // PushTrackPeaks all come through here, so none of them can forget to record
 // what the rack was told. True = a mixer was there to take it.
 bool MainWindow::PushMixerStrips() {
-    if (!fMixerMsgr.IsValid()) return false;
+    const bool docked = fDockMixer && fDockMixer->Parent();
+    if (!fMixerMsgr.IsValid() && !docked) return false;
     BMessage m(kMsgMixStrips);
+    m.AddInt64("ui_project", (int64)fScope.Current());
     AddMixerStripsPayload(m, *fProject, fTimeline);
-    if (fMixerMsgr.SendMessage(&m) != B_OK) {
+    if (docked) fDockMixer->MessageReceived(&m);
+    if (fMixerMsgr.IsValid() && fMixerMsgr.SendMessage(&m) != B_OK) {
         // Its messenger is dead: the window is gone, and the layout it had is
         // no longer anyone's concern.
         fMixerMsgr = BMessenger();
         fMixerLayout.clear();
-        return false;
+        return docked;
     }
     fMixerLayout = TrackLayoutOf(*fProject);
     return true;
@@ -3595,7 +3807,7 @@ bool MainWindow::PushMixerStrips() {
 // without this the rack froze at its last playing value -- a console of bars
 // and holds that never came down (package 52).
 void MainWindow::PushSilenceToMixer() {
-    if (!fMixerMsgr.IsValid()) return;
+    if (!fMixerMsgr.IsValid() && !(fDockMixer && fDockMixer->Parent())) return;
     BMessage m(kMsgMixPeaks);
     for (const Track& t : fProject->Tracks()) {
         m.AddInt64("tid", (int64)t.id);
@@ -3604,7 +3816,8 @@ void MainWindow::PushSilenceToMixer() {
     }
     m.AddFloat("mpl", 0.0f); m.AddFloat("mpr", 0.0f);
     m.AddFloat("mrl", 0.0f); m.AddFloat("mrr", 0.0f);
-    fMixerMsgr.SendMessage(&m);
+    if (fDockMixer && fDockMixer->Parent()) fDockMixer->MessageReceived(&m);
+    if (fMixerMsgr.IsValid()) fMixerMsgr.SendMessage(&m);
 }
 
 // A window whose content is addressed by TRACK ID belongs to the project it was
@@ -3657,7 +3870,7 @@ void MainWindow::ShowReplacedProject(Frame playhead) {
     // counterparts (the LV2 editors) are closed by the same call.
     CloseTrackWindows();
     fRecCtl.fRecTracks.clear();
-    fMaster->SetValue((int32)(fProject->masterGain * 100.0f));   // sync slider
+    SyncMasterControl();
     // The inspector AND the dock's plugin page (which adds to the track the
     // inspector shows): a track id from the project that just went away means
     // nothing here, and the new project may reuse it (T2 review).
@@ -3675,6 +3888,9 @@ void MainWindow::ShowReplacedProject(Frame playhead) {
     fRollClip   = kInvalidClipId;
     fRollSerial = 0;   // a load must not be skipped by a serial comparison
     StopAuditionEngine();   // ... and the clicks' engine, if it was theirs
+    if (fDockMixer) fDockMixer->ResetSession();
+    PushMixerStrips();
+    PushSilenceToMixer();
     fTimeline->SetProject(fProject);   // same object, new content
     fTimeline->SetPlayhead(playhead);
     UpdateTimeReadout(playhead);
@@ -4264,9 +4480,14 @@ void MainWindow::LoadSettings() {
         // the restore used to leave the body on the editor hint (and the
         // highlighted segment inert, since a click on the current segment is a
         // no-op) until the user switched pages twice (T2 review).
-        if (s.dockPage >= kDockEditor && s.dockPage <= kDockPlugins)
+        if (s.dockPage == kDockEditor || s.dockPage == kDockMixer)
             SetDockPage(s.dockPage);
         SetDockShown(s.bottomVisible);
+    }
+    if (fBrowserPane) {
+        fBrowserPane->SetExplicitPreferredSize(BSize(s.browserWidth, B_SIZE_UNSET));
+        SetBrowserPage(s.browserPage);
+        SetBrowserShown(s.browserVisible);
     }
 
     fTransportCtl.fBufferFrames = (size_t)s.bufferFrames;
@@ -4373,6 +4594,10 @@ void MainWindow::SaveSettings() {
     s.winL = fr.left; s.winT = fr.top; s.winR = fr.right; s.winB = fr.bottom;
     // The panes as the user left them (M1.4).
     s.inspectorVisible = fInspectorShown;
+    s.browserVisible = fBrowserShown;
+    s.browserPage = fBrowserPage;
+    if (fBrowserPane && fBrowserPane->Bounds().Width() > 1)
+        s.browserWidth = fBrowserPane->Bounds().Width();
     if (fInspector != nullptr && fInspector->Bounds().Width() > 1.0f)
         s.inspectorWidth = fInspector->Bounds().Width();
     if (fRootSplit != nullptr && fDock != nullptr) {
@@ -4409,6 +4634,7 @@ void MainWindow::ApplyTheme() {
         }
     }
 
+    SyncMasterControl();
     const rgb_color chrome = ColChrome();
     // (The time display is the bar's own child now — TransportTimeView — and it
     // takes the LCD tokens in its own ApplyTheme, so a mode switch re-colours it
@@ -4417,6 +4643,7 @@ void MainWindow::ApplyTheme() {
         if (label == nullptr) continue;
         label->SetViewColor(chrome);
         label->SetHighColor(ColText());
+        BFont font = ThemeFontSmall(); label->SetFont(&font);
     }
     if (fMaster != nullptr) {
         fMaster->SetViewColor(chrome);
@@ -4445,6 +4672,80 @@ void MainWindow::ApplyTheme() {
         fDockHint->SetLowColor(ColBackground());
         fDockHint->SetHighColor(ColTextDim());
     }
+    if (fBrowserPane) fBrowserPane->SetViewColor(ColHeader());
+    if (fBrowserBody) fBrowserBody->SetViewColor(ColHeader());
+    if (fBrowserTitle) {
+        fBrowserTitle->SetViewColor(ColHeader());
+        fBrowserTitle->SetLowColor(ColHeader());
+        fBrowserTitle->SetHighColor(ColText());
+        BFont font = ThemeFontSmall(); fBrowserTitle->SetFont(&font);
+    }
+    const float scale = ThemeScale();
+    const bool resized = std::fabs(scale - fUiLayoutScale) > 0.001f;
+    const float ratio = fUiLayoutScale > 0 ? scale / fUiLayoutScale : 1.0f;
+    if (fInspector) {
+        fInspector->SetExplicitMinSize(BSize(Themed(168), Themed(264)));
+        if (resized) {
+            const float width = fUiLayoutScale > 0 ? fInspector->Bounds().Width() * ratio : InspectorWidth();
+            fInspector->SetExplicitPreferredSize(BSize(width, B_SIZE_UNSET));
+        }
+    }
+    if (fDock) {
+        fDock->SetExplicitMinSize(BSize(B_SIZE_UNSET,
+            Themed(fDockPage == kDockMixer ? 290 : 260) + (fDockPage == kDockMixer ? 1.0f : 0.0f)));
+        if (resized) {
+            const float height = fUiLayoutScale > 0 ? fDock->Bounds().Height() * ratio : Themed(300);
+            fDock->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, height));
+        }
+    }
+    if (fBrowserPane) {
+        fBrowserPane->SetExplicitMinSize(BSize(Themed(246), Themed(160)));
+        if (resized) {
+            const float width = fUiLayoutScale > 0 ? fBrowserPane->Bounds().Width() * ratio : Themed(260);
+            fBrowserPane->SetExplicitPreferredSize(BSize(width, B_SIZE_UNSET));
+        }
+    }
+    // Recompute native header caps after the shared fonts have grown. Clear
+    // the old explicit caps before asking for the control's new preferred size.
+    for (DawSegments* tabs : {fDockSegments, fBrowserSegments}) {
+        if (!tabs) continue;
+        tabs->ApplyTheme();
+        tabs->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+        tabs->SetExplicitMaxSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+        float w, h; tabs->GetPreferredSize(&w, &h);
+        tabs->SetExplicitMinSize(BSize(w, h));
+        tabs->SetExplicitMaxSize(BSize(w, h));
+    }
+    for (const char* name : {"popout", "dockclose", "browserpop", "browserclose"}) {
+        // Browser/dock can be detached; FindView only visits attached roots.
+        BView* root = (std::strncmp(name, "browser", 7) == 0)
+                    ? static_cast<BView*>(fBrowserPane) : fDock;
+        auto* button = root ? dynamic_cast<DawButton*>(root->FindView(name)) : nullptr;
+        if (!button) continue;
+        button->ApplyTheme();
+        button->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+        button->SetExplicitMaxSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+        float w, h; button->GetPreferredSize(&w, &h);
+        const BSize size(std::max(w, Themed(22)), Themed(24));
+        button->SetExplicitMinSize(size); button->SetExplicitMaxSize(size);
+    }
+    BFont titleFont = ThemeFontBold();
+    if (fDockTitle) fDockTitle->SetFont(&titleFont);
+    BFont hintFont = ThemeFont();
+    if (fDockHint) fDockHint->SetFont(&hintFont);
+    if (fBrowserTitle) {
+        fBrowserTitle->SetExplicitMinSize(BSize(0, Themed(24)));
+        fBrowserTitle->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Themed(24)));
+    }
+    if (fWorkspaceSplit) fWorkspaceSplit->SetSplitterSize(Themed(5));
+    if (fRootSplit) fRootSplit->SetSplitterSize(Themed(5));
+    if (fPaneSplit) fPaneSplit->SetSplitterSize(Themed(5));
+    fUiLayoutScale = scale;
+    FitInspectorToWorkspace();
+    if (fDockMixer) fDockMixer->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, Themed(270)));
+    if (fTransport) fTransport->ApplyTheme();
+    if (fWorkspaceSplit) fWorkspaceSplit->InvalidateLayout(true);
+    LayoutTransportBar();
 }
 
 void MainWindow::SetThemeMode(ThemeMode mode) {
@@ -4572,7 +4873,7 @@ BView* MainWindow::TransportBarView() const { return fTransport; }
 
 BRect MainWindow::TransportButtonRect(int which) const {
     if (which < 0 || which >= (int)TransportButton::Count) return BRect();
-    return ButtonRect((TransportButton)which);
+    return fTransport ? fTransport->ControlRect((TransportButton)which) : BRect();
 }
 
 // The three readouts the bar's own state drives, in one call: the lamps, the
@@ -4941,12 +5242,12 @@ void MainWindow::PushTrackPeaks() {
     // sent is not the model's (a track added, deleted or reordered by some path
     // that did not announce itself), the whole payload goes again. Cheap: a
     // vector compare against the ids recorded by PushMixerStrips.
-    if (fMixerMsgr.IsValid()
+    if ((fMixerMsgr.IsValid() || (fDockMixer && fDockMixer->Parent()))
         && !TrackLayoutMatches(fMixerLayout, TrackLayoutOf(*fProject)))
         PushMixerStrips();
 
     // Also feed the mixer window (its own looper) if one is open.
-    if (fMixerMsgr.IsValid()) {
+    if (fMixerMsgr.IsValid() || (fDockMixer && fDockMixer->Parent())) {
         BMessage m(kMsgMixPeaks);
         for (const auto& kv : tp) {
             m.AddInt64("tid", (int64)kv.first);
@@ -4960,15 +5261,21 @@ void MainWindow::PushTrackPeaks() {
         // StereoMeter), so a track strip has no RMS line to draw.
         m.AddFloat("mrl", fTransportCtl.fEngine->RmsL());
         m.AddFloat("mrr", fTransportCtl.fEngine->RmsR());
-        fMixerMsgr.SendMessage(&m);
+        if (fDockMixer && fDockMixer->Parent()) fDockMixer->MessageReceived(&m);
+        if (fMixerMsgr.IsValid()) fMixerMsgr.SendMessage(&m);
     }
 }
 
 // --- native editor watches -------------------------------------------------
 
-void MainWindow::ApplyFxWatchToEngine(const FxEntry& w) {
+void MainWindow::ApplyFxWatchToEngine(FxEntry& w) {
     if (!fTransportCtl.fEngine || w.slot < 0) return;
     fTransportCtl.fEngine->SetFxWatch(w.slot, w.track, w.track == kMasterFxTarget, w.fx);
+    w.audioEpoch = ++fFxAudioEpoch;
+    w.editor->ResetAudio(w.audioEpoch);
+    fTransportCtl.fEngine->SetFxAudioWatch(w.slot, w.track,
+        w.track == kMasterFxTarget, w.fx,
+        FxAudioIdentity(EffectType::Lv2, w.uri), w.audioEpoch);
 }
 
 // After the engine object itself is replaced (play, record, loop wrap, and
@@ -5024,9 +5331,13 @@ void MainWindow::PushFxParams() {
         uint32_t gen = 0;
         const int n = fTransportCtl.fEngine->WatchedFxParams(w.slot, vals, Engine::kWatchMax,
                                                &gen);
-        if (!FxWatchFrameIsNew(n, gen, w.gen)) continue;
-        w.gen = gen;
-        w.editor->SendFrame(vals, n);
+        if (FxWatchFrameIsNew(n, gen, w.gen)) {
+            w.gen = gen;
+            w.editor->SendFrame(vals, n);
+        }
+        // Audio continues even when no parameter moved. A stalled editor has
+        // one queued batch, then its engine SPSC fills and drops analysis.
+        w.editor->PumpAudio(*fTransportCtl.fEngine, w.slot, w.audioEpoch);
     }
 }
 
@@ -5094,7 +5405,8 @@ bool MainWindow::OpenNativeEditor(TrackId tid, int fx) {
 
     BRect uw(160, 160, 160 + 960, 160 + 680);
     Lv2UiWindow::Open(uw, d.pluginName, title, d.params, d.state, tid, fx,
-                      BMessenger(this));
+        BMessenger(this), fTransportCtl.fEngine ? fTransportCtl.fEngine->OutputRate()
+                                               : fProject->sampleRate);
     return true;
 #else
     (void)tid; (void)fx;

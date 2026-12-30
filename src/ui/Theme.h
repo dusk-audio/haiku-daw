@@ -24,11 +24,14 @@
 #include <InterfaceDefs.h>
 #include <GroupView.h>
 #include <ListView.h>
+#include <Menu.h>
 #include <MenuItem.h>
 #include <MessageRunner.h>
 #include <TextView.h>
 #include <View.h>
 #include <Window.h>
+
+#include <cstring>
 
 namespace daw {
 
@@ -88,13 +91,19 @@ inline float Themed(float v) { return v * ThemeScale(); }
 
 inline BFont ThemeFont() {
     BFont f(be_plain_font);
-    f.SetSize(ThemeFontSize());
+    f.SetSize(Themed(kDesignFontSize));
     return f;
 }
 
 inline BFont ThemeFontBold() {
     BFont f(be_bold_font);
-    f.SetSize(ThemeFontSize());
+    f.SetSize(Themed(kDesignFontSize));
+    return f;
+}
+
+inline BFont ThemeFontSmall() {
+    BFont f(be_plain_font);
+    f.SetSize(Themed(11.0f));
     return f;
 }
 
@@ -352,6 +361,10 @@ inline const char* TrackColourName(int i) {
 
 // --- menus ---------------------------------------------------------------
 
+namespace detail {
+inline bool MenuNeedsNativeColors(BMenu* menu);
+}
+
 // A menu item that draws its label in the theme's text colour.
 //
 // BMenuItem takes its pen from the SYSTEM colour table (BMenuItem::_HighColor
@@ -377,7 +390,9 @@ public:
 
     void DrawContent() override {
         if (BMenu* menu = Menu()) {
-            if (!(IsSelected() && IsEnabled()))
+            if (ActiveThemeMode() == ThemeMode::Dark
+                && !detail::MenuNeedsNativeColors(menu)
+                && !(IsSelected() && IsEnabled()))
                 menu->SetHighColor(IsEnabled() ? ColText() : ColTextDim());
         }
         BMenuItem::DrawContent();
@@ -387,6 +402,39 @@ public:
 // --- stock windows (a file panel, an alert) -----------------------------
 
 namespace detail {
+// A stock/custom Tracker item can obtain its ink straight from ui_color()
+// during Draw(). Keep its menu's native background and selection colours;
+// swapping those items would discard Tracker's directory/menu behaviour.
+// Separators have no label and do not prevent DAW-owned menus from being dark.
+inline bool MenuNeedsNativeColors(BMenu* menu) {
+    if (menu == nullptr) return false;
+    for (int32 i = 0; i < menu->CountItems(); i++) {
+        BMenuItem* item = menu->ItemAt(i);
+        if (item == nullptr || item->Label() == nullptr || item->Label()[0] == '\0')
+            continue;
+        if (dynamic_cast<ThemedMenuItem*>(item) == nullptr) return true;
+    }
+    return false;
+}
+
+inline bool StockViewNamed(const BView* view, const char* name) {
+    return view != nullptr && view->Name() != nullptr
+        && std::strcmp(view->Name(), name) == 0;
+}
+
+inline bool StockDocumentWell(BView* view) {
+    return dynamic_cast<BListView*>(view) != nullptr
+        || dynamic_cast<BTextView*>(view) != nullptr
+        // Tracker's real file list is not a BListView. FilePanel renames its
+        // BPoseView to ActualPoseView and its containing view to PoseView.
+        || StockViewNamed(view, "PoseView") || StockViewNamed(view, "ActualPoseView");
+}
+
+inline bool StockNativePanel(BView* view) {
+    // These Tracker views reset their text to PANEL_TEXT in every Draw().
+    return StockViewNamed(view, "TitleView") || StockViewNamed(view, "CountVw");
+}
+
 // One view of a stock window. In Dark mode the wells (lists, text views) take
 // the DAW's document colour and everything else its panel colour; in System
 // mode the view goes back to the system colour it came with, so a switch back
@@ -394,9 +442,19 @@ namespace detail {
 // only need the right panel behind them.
 inline void ThemeStockView(BView* view) {
     if (view == nullptr) return;
-    const bool well = dynamic_cast<BListView*>(view) != nullptr
-                   || dynamic_cast<BTextView*>(view) != nullptr;
-    if (ActiveThemeMode() == ThemeMode::Dark) {
+    const bool well = StockDocumentWell(view);
+    BMenu* menu = dynamic_cast<BMenu*>(view);
+    const bool nativeMenu = MenuNeedsNativeColors(menu);
+    const bool nativePanel = StockNativePanel(view);
+    if (nativeMenu) {
+        view->SetViewUIColor(B_MENU_BACKGROUND_COLOR);
+        view->SetLowUIColor(B_MENU_BACKGROUND_COLOR);
+        view->SetHighUIColor(B_MENU_ITEM_TEXT_COLOR);
+    } else if (nativePanel) {
+        view->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+        view->SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
+        view->SetHighUIColor(B_PANEL_TEXT_COLOR);
+    } else if (ActiveThemeMode() == ThemeMode::Dark) {
         const rgb_color c = well ? ColLcd() : ColHeader();
         view->SetViewColor(c);
         view->SetLowColor(c);
@@ -406,11 +464,18 @@ inline void ThemeStockView(BView* view) {
         view->SetLowUIColor(well ? B_DOCUMENT_BACKGROUND_COLOR
                                  : B_PANEL_BACKGROUND_COLOR);
     }
-    if (well) {
-        if (ActiveThemeMode() == ThemeMode::Dark)
-            view->SetHighColor(ColText());
-        else
-            view->SetHighUIColor(B_DOCUMENT_TEXT_COLOR);
+    // Tracker's file-list view is not a BListView. Its file-name widgets
+    // use the owning view's pen, so every stock child needs the theme ink.
+    if (!nativeMenu && !nativePanel && ActiveThemeMode() == ThemeMode::Dark)
+        view->SetHighColor(ColText());
+    else if (!nativeMenu && !nativePanel)
+        view->SetHighUIColor(well ? B_DOCUMENT_TEXT_COLOR : B_PANEL_TEXT_COLOR);
+    // Text runs retain their own colour; changing the drawing pen alone
+    // leaves file names and typed entries black on dark document wells.
+    if (auto* text = dynamic_cast<BTextView*>(view)) {
+        const rgb_color ink = ActiveThemeMode() == ThemeMode::Dark
+                            ? ColText() : ui_color(B_DOCUMENT_TEXT_COLOR);
+        text->SetFontAndColor(nullptr, B_FONT_ALL, &ink);
     }
     for (int32 i = 0; i < view->CountChildren(); i++)
         ThemeStockView(view->ChildAt(i));

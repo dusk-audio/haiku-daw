@@ -132,6 +132,13 @@ constexpr uint32 kMsgFxWatch     = 'fxpw';
 // feeds the meters -- and only when the engine's change counter says something
 // actually moved.
 constexpr uint32 kMsgFxParams    = 'fxpv';
+// MainWindow -> native editor: bounded pre-insert audio for its private DSP
+// mirror. An epoch-only message resets the feed after a move/engine change;
+// otherwise "audio" contains at most 16 FxAudioBlocks. Only one batch may be
+// in flight per editor; the looper acknowledges it before another is sent.
+// Never sent by the audio callback.
+constexpr uint32 kMsgFxAudio     = 'fxau';
+constexpr uint32 kMsgFxAudioAck  = 'fxak';
 
 // EffectsView -> MainWindow: "ask for a preset name for this insert". Fields:
 // int64 "track", int64 "aux" (the insert index). The view asks rather than

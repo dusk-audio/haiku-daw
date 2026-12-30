@@ -24,6 +24,8 @@ namespace daw {
 // same shade, and a mismatched tile behind every control is what that looked
 // like. A parent that paints itself (transparent) gets the bar colour.
 inline void AdoptPanelColors(BView* v) {
+    BFont font = ThemeFont();
+    v->SetFont(&font);
     if (BView* p = v->Parent()) {
         const rgb_color pc = p->ViewColor();
         if (pc != B_TRANSPARENT_COLOR) {

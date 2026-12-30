@@ -28,9 +28,14 @@ ExportProgressWindow::ExportProgressWindow(BRect frame, BMessenger main,
               | B_ASYNCHRONOUS_CONTROLS),
       fMain(main) {
     BView* root = new ThemedView("root", B_WILL_DRAW);
+    // The native title needs more room than the status label and Cancel
+    // button alone request. Keep a useful progress-bar width at every scale.
+    root->SetExplicitMinSize(BSize(Themed(240.0f), B_SIZE_UNSET));
     BLayoutBuilder::Group<>(this, B_VERTICAL).Add(root);
 
     fBar = new BStatusBar("bar", label, nullptr);
+    const BFont progressFont = ThemeFont();
+    fBar->SetFont(&progressFont);
     fBar->SetMaxValue(100.0f);
     fBar->SetBarColor(ColAccent());
     DawButton* cancel = new DawButton("cx", "Cancel",

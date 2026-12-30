@@ -88,6 +88,7 @@ TimelineView::TimelineView(BRect frame, Project* project, CommandStack* stack)
 // read from the tokens at draw time.
 void TimelineView::ApplyTheme() {
     SetViewColor(ColBackground());
+    BFont font = ThemeFont(); SetFont(&font);
 }
 
 // --- Header control geometry (relative to a lane's top edge) ----------
@@ -118,28 +119,22 @@ static float LaneHeightOf(const Track& t);
 // Design pixels through Themed(): drawing AND hit-testing both come through
 // here, so the click targets follow the scale for free.
 static BRect MuteRect(BRect lane) {
-    return BRect(Themed(6),   lane.top + Themed(20),
-                 Themed(24),  lane.top + Themed(38));
+    return BRect(Themed(8), lane.top + Themed(23), Themed(32), lane.top + Themed(43));
 }
 static BRect SoloRect(BRect lane) {
-    return BRect(Themed(28),  lane.top + Themed(20),
-                 Themed(46),  lane.top + Themed(38));
+    return BRect(Themed(36), lane.top + Themed(23), Themed(60), lane.top + Themed(43));
 }
 static BRect ArmRect(BRect lane) {
-    return BRect(Themed(50),  lane.top + Themed(20),
-                 Themed(68),  lane.top + Themed(38));
+    return BRect(Themed(64), lane.top + Themed(23), Themed(88), lane.top + Themed(43));
 }
 static BRect MonRect(BRect lane) {
-    return BRect(Themed(72),  lane.top + Themed(20),
-                 Themed(90),  lane.top + Themed(38));
+    return BRect(Themed(92), lane.top + Themed(23), Themed(116), lane.top + Themed(43));
 }
 static BRect PanKnobRect(BRect lane) {
-    return BRect(Themed(100), lane.top + Themed(15),
-                 Themed(128), lane.top + Themed(43));
+    return BRect(Themed(137), lane.top + Themed(23), Themed(167), lane.top + Themed(53));
 }
 static BRect GainRect(BRect lane) {
-    return BRect(Themed(6),   lane.top + Themed(60),
-                 Themed(128), lane.top + Themed(72));
+    return BRect(Themed(8), lane.top + Themed(62), Themed(116), lane.top + Themed(72));
 }
 
 // --- track depth (M2.6): the header's new controls ------------------------
@@ -152,17 +147,16 @@ static BRect FoldRect(BRect lane) {
                  Themed(15), lane.top + Themed(15));
 }
 static BRect ColourSwatchRect(BRect lane) {
-    return BRect(Themed(116), lane.top + Themed(2),
-                 Themed(132), lane.top + Themed(16));
+    return BRect(HeaderWidth() - HdrMeterW() - Themed(22), lane.top + Themed(4),
+                 HeaderWidth() - HdrMeterW() - Themed(6), lane.top + Themed(18));
 }
 static BRect InputRect(BRect lane) {
-    return BRect(Themed(6),  lane.top + Themed(44),
-                 Themed(96), lane.top + Themed(58));
+    return BRect(Themed(8), lane.top + Themed(46), Themed(116), lane.top + Themed(60));
 }
 // The name field: what the in-place rename edits and where it is drawn.
 static BRect NameRect(BRect lane) {
-    return BRect(Themed(18), lane.top + Themed(1),
-                 Themed(112), lane.top + Themed(17));
+    return BRect(Themed(22), lane.top + Themed(2),
+                 HeaderWidth() - HdrMeterW() - Themed(26), lane.top + Themed(20));
 }
 // The collapsed lane's compact row (M2.6): triangle, swatch, name, M, S. The
 // meter stays on the right edge.
@@ -2209,6 +2203,7 @@ const std::vector<ClipFades>& TimelineView::FadesFor(const Track& t) {
 }
 
 void TimelineView::Draw(BRect updateRect) {
+    BFont font = ThemeFont(); SetFont(&font);
     DrawTimer timer;   // no-op unless DAW_TIMELINE_TIMING is set
     DrawLanes(updateRect);
     if (fDrag == Drag::Clip && fDragCurLane >= 0)
@@ -2628,7 +2623,7 @@ void TimelineView::MouseDown(BPoint where) {
         SetSelectedTrack(t.id);
         // Track name strip: right-click deletes the track, double-click renames
         // it IN PLACE (M2.6; "Rename…" in this menu still opens the window).
-        if (where.y <= lane.top + Themed(18) && where.x < 114
+        if (NameRect(lane).Contains(where)
             && HeaderControlAt(idx, where) == HeaderControl::None) {
             if (rightClick) {
                 BPopUpMenu* mm = new BPopUpMenu("trk", false, false);
@@ -3398,7 +3393,7 @@ void TimelineView::BeginTrackRename(TrackId track) {
 // in-place rename field covers. One definition, so the drawn strip, the field
 // and the "did the press land outside the field" test cannot disagree.
 static BRect ClipStripOf(const BRect& block) {
-    const float stripH = Themed(15.0f);
+    const float stripH = Themed(18.0f);
     return BRect(block.left + Themed(1), block.top + Themed(1),
                  block.right - Themed(1), block.top + stripH);
 }
@@ -3565,9 +3560,9 @@ void TimelineView::PreviewDrag(BPoint where) {
     if (fDrag == Drag::LaneResize) {
         Track* t = fProject->FindTrack(fDragTrack);
         if (!t) return;
-        float h = fDragOrig + (where.y - fDragGrabY);
-        if (h < Themed(72.0f))  h = Themed(72.0f);
-        if (h > Themed(300.0f)) h = Themed(300.0f);
+        float h = fDragOrig + (where.y - fDragGrabY) / ThemeScale();
+        if (h < 74.0f) h = 74.0f;
+        if (h > 300.0f) h = 300.0f;
         t->height = (int)(h + 0.5f);
         Invalidate();
         return;
@@ -3633,12 +3628,15 @@ void TimelineView::PreviewDrag(BPoint where) {
         // one command on mouse-up).
         if (fDrag == Drag::Gain) {
             BRect g = GainRect(lane);
-            float v = (where.x - g.left) / g.Width() * kMaxGain;
-            if (v < 0) v = 0; if (v > kMaxGain) v = kMaxGain;
-            t->gain = v;
+            float frac = (where.x - g.left) / g.Width();
+            if (EventModifiers(Window() ? Window()->CurrentMessage() : nullptr)
+                & B_SHIFT_KEY)
+                frac = GainToFaderFrac(fDragOrig)
+                     + (frac - GainToFaderFrac(fDragOrig)) * 0.1f;
+            t->gain = FaderFracToGain(frac);
         } else {
             // Pan knob: vertical drag (up = right), relative to the grab point.
-            float v = fDragOrig + (fDragGrabY - where.y) / 100.0f;
+            float v = fDragOrig + (fDragGrabY - where.y) / Themed(100.0f);
             if (v < -1) v = -1; if (v > 1) v = 1;
             t->pan = v;
         }
@@ -4256,6 +4254,10 @@ void TimelineView::DrawRuler(BRect update) {
     if (!fProject)
         return;
 
+    PushState();
+    const BFont rulerFont = ThemeFontSmall();
+    SetFont(&rulerFont);
+
     // Loop region highlight.
     const Transport& tr = fProject->transport;
     if (tr.loopEnabled && tr.loopEnd > tr.loopStart) {
@@ -4299,13 +4301,40 @@ void TimelineView::DrawRuler(BRect update) {
         if (isBar) {
             char label[16];
             std::snprintf(label, sizeof(label), "%ld", bar);
-            DrawString(label, BPoint(x + Themed(3), r.bottom - Themed(9)));
+            DrawString(label, BPoint(x + Themed(3), r.bottom - Themed(3)));
         }
     });
 
     // Tempo/meter change markers (right-click the ruler to add/remove).
     const TempoMap& tm = fProject->tempoMap;
     const auto& tempos = tm.Tempos();
+    // Changes share the upper row; bar numbers occupy the lower row. A tempo
+    // and time signature at the same frame form one label, leaving a marker
+    // name room beside them instead of printing three strings over each other.
+    std::vector<std::pair<float, float>> changeLabels;
+    auto drawChangeLabel = [&](Frame frame, const char* text, rgb_color color) {
+        const float x = FrameToX(frame);
+        float left = x + Themed(2), right = r.right - Themed(3);
+        for (const Marker& marker : fProject->markers) {
+            const float mx = FrameToX(marker.frame);
+            if (std::fabs(mx - x) < Themed(12))
+                left = std::max(left, mx + Themed(12));
+            else if (marker.frame > frame)
+                right = std::min(right, mx - Themed(4));
+        }
+        for (const TempoChange& next : tempos)
+            if (next.frame > frame)
+                right = std::min(right, FrameToX(next.frame) - Themed(4));
+        for (const MeterChange& next : tm.Meters())
+            if (next.frame > frame)
+                right = std::min(right, FrameToX(next.frame) - Themed(4));
+        if (right - left < Themed(12)) return;
+        BString label(text);
+        TruncateString(&label, B_TRUNCATE_END, right - left);
+        SetHighColor(color);
+        DrawString(label.String(), BPoint(left, r.top + Themed(12)));
+        changeLabels.emplace_back(left, left + StringWidth(label.String()));
+    };
     for (std::size_t i = 0; i < tempos.size(); i++) {
         const TempoChange& t = tempos[i];
         const float x = FrameToX(t.frame);
@@ -4326,17 +4355,26 @@ void TimelineView::DrawRuler(BRect update) {
         if (!onScreen) continue;
         SetHighColor(PanelAccent(Rgb(230, 170, 70)));
         StrokeLine(BPoint(x, r.top), BPoint(x, r.bottom));
-        char s[16];
+        char s[48];
         std::snprintf(s, sizeof(s), t.ramp ? "%.0f~" : "%.0f", t.bpm);
-        DrawString(s, BPoint(x + Themed(2), r.top + Themed(9)));
+        for (const MeterChange& meter : tm.Meters()) {
+            if (meter.frame != t.frame) continue;
+            const size_t len = std::strlen(s);
+            std::snprintf(s + len, sizeof(s) - len, "  %d/%d", meter.num, meter.denom);
+            break;
+        }
+        drawChangeLabel(t.frame, s, PanelAccent(Rgb(230, 170, 70)));
     }
     for (const MeterChange& m : tm.Meters()) {
         const float x = FrameToX(m.frame);
         if (x < HeaderWidth() || x > r.right) continue;
-        SetHighColor(PanelAccent(Rgb(120, 190, 230)));
+        const bool withTempo = std::any_of(tempos.begin(), tempos.end(),
+            [&](const TempoChange& tempo) { return tempo.frame == m.frame; });
+        if (withTempo) continue;
         char s[16]; std::snprintf(s, sizeof(s), "%d/%d", m.num, m.denom);
-        DrawString(s, BPoint(x + Themed(2), r.top + Themed(19)));
+        drawChangeLabel(m.frame, s, PanelAccent(Rgb(120, 190, 230)));
     }
+    std::sort(changeLabels.begin(), changeLabels.end());
 
     // Position markers: a small flag + name at the top of the ruler. The name
     // is truncated to the NEXT flag (or the view's right edge) — the lane below
@@ -4347,7 +4385,7 @@ void TimelineView::DrawRuler(BRect update) {
         const float x = FrameToX(mk.frame);
         if (x < HeaderWidth() || x > r.right) continue;
         SetHighColor(ColMidiAccent());   // green flag, distinct from tempo/meter
-        FillRect(BRect(x, r.top, x + Themed(8), r.top + Themed(7)));
+        FillRect(BRect(x, r.top + Themed(2), x + Themed(8), r.top + Themed(7)));
         StrokeLine(BPoint(x, r.top), BPoint(x, r.bottom));
         // Room to the next marker's flag (markers are kept sorted by frame), or
         // to the view's edge — whichever comes first.
@@ -4356,14 +4394,24 @@ void TimelineView::DrawRuler(BRect update) {
             const float nx = FrameToX(fProject->markers[i + 1].frame);
             if (nx < room) room = nx - Themed(6.0f);
         }
-        room -= x + Themed(10.0f);
+        float left = x + Themed(10);
+        for (const auto& label : changeLabels) {
+            if (left >= label.first - Themed(4) && left <= label.second + Themed(4))
+                left = label.second + Themed(6);
+            else if (label.first > left) {
+                room = std::min(room, label.first - Themed(4));
+                break;
+            }
+        }
+        room -= left;
         if (room > Themed(12.0f)) {
             BString name(mk.name.c_str());
             TruncateString(&name, B_TRUNCATE_END, room);
             SetHighColor(ColText());
-            DrawString(name.String(), BPoint(x + Themed(10), r.top + Themed(8)));
+            DrawString(name.String(), BPoint(left, r.top + Themed(12)));
         }
     }
+    PopState();
 }
 
 // --- markers (M2.7) ---------------------------------------------------------
@@ -4620,7 +4668,7 @@ static float LaneHeightOf(const Track& t) {
     if (t.collapsed) return CollapsedTrackHeight();
     // Floor at the default so the header controls always fit; taller lanes just
     // add waveform room.
-    float h = (float)t.height;
+    float h = Themed((float)t.height);
     if (h < TrackHeight()) h = TrackHeight();
     if (h > Themed(300.0f)) h = Themed(300.0f);
     return h;
@@ -4708,7 +4756,7 @@ void TimelineView::DrawLanes(BRect update) {
         // loop covered every bar in the timeline, most of them invisible.
         ForEachGridLine([&](float x, bool isBar, long) {
             if (x < update.left || x > update.right) return;
-            SetHighColor(isBar ? ColGrid() : ColLaneAlt());
+            SetHighColor(MixColor(ColLane(), ColTextDim(), isBar ? 0.36f : 0.12f));
             StrokeLine(BPoint(x, lane.top), BPoint(x, lane.bottom));
         });
 
@@ -4790,8 +4838,7 @@ void TimelineView::DrawTrackHeader(const Track& t, BRect lane) {
     SetHighColor(selected ? ColHeaderHi() : ColHeader());
     FillRect(hdr);
     // Left color strip by track type: audio = blue, MIDI = green, bus = grey.
-    SetHighColor(t.type == TrackType::Midi ? ColMidiAccent()
-               : t.type == TrackType::Bus  ? ColTextDim() : ColAudioAccent());
+    SetHighColor(TrackColor(t.colorIndex));
     FillRect(BRect(0, lane.top, Themed(4), lane.bottom));
     SetHighColor(ColGrid());
     StrokeLine(BPoint(HeaderWidth() - 1, lane.top),
@@ -4822,15 +4869,17 @@ void TimelineView::DrawTrackHeader(const Track& t, BRect lane) {
     }
 
     // Name (or the in-place rename field, M2.6), then the colour swatch.
-    if (t.id == fRenameTrack)
+    if (t.id == fRenameTrack && fRenameClip == kInvalidClipId)
         DrawNameField(t, lane);
     else {
+        BFont nameFont = ThemeFontBold(); SetFont(&nameFont);
         SetHighColor(ColText());
         BString nm(t.name.c_str());
         TruncateString(&nm, B_TRUNCATE_END,
                        NameRect(lane).Width() - Themed(4.0f));
         DrawString(nm.String(), BPoint(NameRect(lane).left + Themed(1.0f),
-                                       lane.top + Themed(14.0f)));
+                                       lane.top + Themed(16.0f)));
+        BFont controlFont = ThemeFontSmall(); SetFont(&controlFont);
     }
     // The colour swatch: the track's palette colour, in the one place the
     // picker opens from.
@@ -4856,6 +4905,16 @@ void TimelineView::DrawTrackHeader(const Track& t, BRect lane) {
     // Pan knob (value ring in the track-type accent).
     DrawKnob(this, PanKnobRect(lane), t.pan,
              t.type == TrackType::Midi ? ColMidiAccent() : ColAudioAccent());
+    {
+        char pan[16];
+        if (std::fabs(t.pan) < 0.01f) std::snprintf(pan, sizeof(pan), "C");
+        else std::snprintf(pan, sizeof(pan), "%s %.0f",
+                           t.pan < 0 ? "L" : "R", std::fabs(t.pan) * 100.0f);
+        const BRect pr = PanKnobRect(lane);
+        SetHighColor(ColTextDim());
+        DrawString(pan, BPoint((pr.left + pr.right - StringWidth(pan)) * 0.5f,
+                               lane.top + Themed(61)));
+    }
 
     // The record-input selector (M2.6): a compact field showing the chosen
     // source ("Default", an endpoint's tail, or an em dash for none), lit
@@ -4880,10 +4939,18 @@ void TimelineView::DrawTrackHeader(const Track& t, BRect lane) {
     // Gain fader (horizontal): recessed trough + accent fill.
     BRect g = GainRect(lane);
     SetHighColor(ColGrid());  FillRect(g);
-    float gf = t.gain / kMaxGain; if (gf < 0) gf = 0; if (gf > 1) gf = 1;
+    float gf = GainToFaderFrac(t.gain);
     BRect gfill = g; gfill.right = g.left + (g.Width()) * gf;
     SetHighColor(ColAccent());  FillRect(gfill);
     SetHighColor(ColBtnBorder());  StrokeRect(g);
+    const float gx = g.left + g.Width() * gf;
+    SetHighColor(ColText());
+    StrokeLine(BPoint(gx, g.top - Themed(1)), BPoint(gx, g.bottom + Themed(1)));
+    char level[20];
+    if (t.gain <= 0) std::snprintf(level, sizeof(level), "-inf dB");
+    else std::snprintf(level, sizeof(level), "%+.1f dB", 20.0f * std::log10(t.gain));
+    SetHighColor(ColTextDim());
+    DrawString(level, BPoint(Themed(122), lane.top + Themed(72)));
 
     // Per-track stereo meter at the header's right edge.
     const float mx0 = HeaderWidth() - HdrMeterW();
@@ -4979,7 +5046,7 @@ void TimelineView::DrawTrackHeaderCompact(const Track& t, BRect lane) {
         SetHighColor(ColBtnBorder());
         StrokeRoundRect(sw, Themed(2.0f), Themed(2.0f));
     }
-    if (t.id == fRenameTrack) {
+    if (t.id == fRenameTrack && fRenameClip == kInvalidClipId) {
         DrawNameField(t, lane);
     } else {
         BString nm(t.name.c_str());
@@ -5272,7 +5339,9 @@ void TimelineView::DrawClip(const Clip& c, BRect lane, rgb_color base,
 
     // Per-clip gain: a horizontal line across the block at the gain level
     // (top = kMaxGain, bottom = 0), plus a dB label when not at unity.
-    if (block.Width() > Themed(24)) {
+    if (block.Width() > Themed(24)
+        && (std::fabs(c.gain - 1.0f) > 0.01f || ClipSelected(c.id)
+            || (fHoverValid && fHover.clip == c.id && fHover.zone == Zone::Gain))) {
         float gf = c.gain / kMaxGain; if (gf < 0) gf = 0; if (gf > 1) gf = 1;
         const float gy = block.bottom - gf * block.Height();
         SetHighColor(Rgb(255, 232, 120));
@@ -5289,7 +5358,7 @@ void TimelineView::DrawClip(const Clip& c, BRect lane, rgb_color base,
     // Name strip across the top (darker shade of the clip's colour), like
     // Logic. The name is the clip's own (M2.5) or the file's base name, and a
     // muted clip's strip goes grey so "muted" is readable from the strip alone.
-    const float stripH = Themed(15.0f);
+    const float stripH = Themed(18.0f);
     if (block.Height() > stripH + Themed(2) && block.Width() > Themed(10)) {
         BRect strip = ClipStripOf(block);
         const float shade = c.muted ? 0.32f : 0.5f;
@@ -5310,7 +5379,7 @@ void TimelineView::DrawClip(const Clip& c, BRect lane, rgb_color base,
             TruncateString(&name, B_TRUNCATE_END, room);
             SetHighColor(c.muted ? Rgb(190, 194, 200) : Rgb(245, 246, 248));
             DrawString(name.String(), BPoint(strip.left + Themed(12),
-                                             strip.top + Themed(11)));
+                                             strip.top + Themed(13)));
         }
         // Muted badge on the strip's right corner.
         if (c.muted && strip.Width() > Themed(30)) {
@@ -5340,7 +5409,8 @@ void TimelineView::DrawClip(const Clip& c, BRect lane, rgb_color base,
     // Fade grips: small triangles at the top corners (drag left corner for
     // fade-in, right for fade-out). Always shown on wide clips so the gesture
     // is discoverable; the diagonal ramps above show the current fade.
-    if (block.Width() > Themed(30)) {
+    if (block.Width() > Themed(30)
+        && (ClipSelected(c.id) || (fHoverValid && fHover.clip == c.id))) {
         SetHighColor(Rgb(232, 238, 248));
         BPoint li[3] = { BPoint(block.left + Themed(1), block.top + Themed(1)),
                          BPoint(block.left + Themed(8), block.top + Themed(1)),

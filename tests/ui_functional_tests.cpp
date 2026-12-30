@@ -74,6 +74,7 @@
 #include <Messenger.h>
 #include <OS.h>
 #include <Path.h>
+#include <Screen.h>
 #include <StringItem.h>
 #include <StringView.h>
 #include <TextControl.h>
@@ -1469,6 +1470,8 @@ static void TestLv2EditorWiring(MainWindow* win, Project& project,
 // Save As answers the panel and writes the file; Save afterwards writes the
 // same path with NO panel and clears the marker; New over a dirty project
 // prompts, and Discard leaves an empty, clean, Untitled session.
+static void CheckSavePanelTyping(BWindow* panel);
+
 static void TestFileMenuFlows(MainWindow* win, Project& project,
                               CommandStack& stack) {
     HideOtherWindows(win);
@@ -1492,6 +1495,7 @@ static void TestFileMenuFlows(MainWindow* win, Project& project,
     CHECK(dirtyIt());
     win->PostMessage(MSG_SAVE_AS);
     CHECK(WaitFor([&] { return VisibleWindows() == 2; }));   // the panel
+    CheckSavePanelTyping(FindVisibleWindow("Save Project"));
     Shot("save-as-panel");
     HideOtherWindows(win);                    // the panel, as its Cancel does
     entry_ref dir;
@@ -1693,6 +1697,8 @@ static void TestUnsavedChanges(MainWindow* win, Project& project,
 // path that cannot exist, and a load whose media is gone (one dialog, Skip,
 // and the clip is left exactly as it was). The recorder's failure report
 // cannot be driven here -- the harness has no capture device.
+static void CheckCommercialStockPanel(BWindow* window);
+
 static void TestErrorReports(MainWindow* win, Project& project,
                              CommandStack& stack) {
     HideOtherWindows(win);
@@ -1804,6 +1810,21 @@ static void TestErrorReports(MainWindow* win, Project& project,
     CHECK(WaitFor([&] { return AlertUp("Missing Media"); }));
     CHECK(AnswerAlertWhenUp("Missing Media", 1));  // Locate…
     CHECK(WaitFor([&] { return VisibleWindows() == 2; }));   // the panel
+    BWindow* stockPanel = nullptr;
+    CHECK(WaitFor([&] {
+        for (int32 i = 0; i < be_app->CountWindows(); i++) {
+            BWindow* candidate = be_app->WindowAt(i);
+            if (!candidate || candidate == win || candidate->IsHidden()) continue;
+            const char* title = WindowTitle(candidate);
+            if (!title || !std::strstr(title, "Locate ")) continue;
+            if (candidate->LockWithTimeout(1000000) != B_OK) continue;
+            const bool ready = candidate->FindView("ActualPoseView") != nullptr;
+            candidate->Unlock();
+            if (ready) { stockPanel = candidate; return true; }
+        }
+        return false;
+    }));
+    if (stockPanel) CheckCommercialStockPanel(stockPanel);
     Shot("relink-panel");
     entry_ref found;
     CHECK(BEntry(foundPath).GetRef(&found) == B_OK);
@@ -2097,12 +2118,14 @@ static void TestThemeScale(MainWindow* win, Project& project) {
 
     // --- 150%: the metrics scale ...
     SetThemeScaleOverride(1.5f);
+    ApplyThemeToAllWindows();
+    snooze(200000);
     CHECK(std::fabs(TrackHeight()    - 111.0f) < 0.01f);
     CHECK(std::fabs(RulerHeight()    -  42.0f) < 0.01f);
     CHECK(std::fabs(ToolbarHeight()  -  42.0f) < 0.01f);
     CHECK(std::fabs(TrackGap()       -   1.5f) < 0.01f);
-    CHECK(std::fabs(HeaderWidth()    - 225.0f) < 0.01f);
-    CHECK(std::fabs(InspectorWidth() - 285.0f) < 0.01f);
+    CHECK(std::fabs(HeaderWidth()    - 294.0f) < 0.01f);
+    CHECK(std::fabs(InspectorWidth() - 300.0f) < 0.01f);
 
     // ... and the view draws and hit-tests with them: a click in the middle of
     // the ruler seeks. The y is the ruler's own middle through Themed(), so it
@@ -2131,6 +2154,8 @@ static void TestThemeScale(MainWindow* win, Project& project) {
 
     // --- back at 100% the same y is lane content, not ruler: no seek.
     SetThemeScaleOverride(1.0f);
+    ApplyThemeToAllWindows();
+    snooze(200000);
     CHECK(std::fabs(TrackHeight() - 74.0f) < 0.01f);
     CHECK(std::fabs(RulerHeight() - 28.0f) < 0.01f);
     CHECK(std::fabs(ToolbarHeight() - 28.0f) < 0.01f);
@@ -2143,7 +2168,8 @@ static void TestThemeScale(MainWindow* win, Project& project) {
     snooze(200000);
     CHECK(playhead() == 0);
 
-    SetThemeScaleOverride(wasOverride);   // whatever this run arrived with
+    SetThemeScaleOverride(wasOverride);
+    ApplyThemeToAllWindows();   // whatever this run arrived with
 }
 
 // M2.1-2.3: the arrange window's feel. The tool palette and its keys, the snap
@@ -5057,6 +5083,7 @@ static void TestRenderFeedback(MainWindow* win, Project& project,
     // The refusal is only set while the first render IS running, so the bar it
     // raised is up right now -- and nothing was raised for the refused path.
     CHECK(VisibleWindows() == windowsBefore + 1);
+    Shot("render-progress-cancel");
 
     // Cancel the long one: the message on the row changes to the cancel.
     win->PostMessage(kMsgExportCancel);
@@ -5122,6 +5149,10 @@ static void TestRenderFeedback(MainWindow* win, Project& project,
 static void TestDockedEditor(MainWindow* win, Project& project,
                              CommandStack* stack) {
     std::printf("docked editor ...\n");
+    // This toggle test needs space for the requested Inspector plus editor.
+    // Small windows deliberately hide the Inspector until room is available.
+    if (win->Lock()) { win->ResizeTo(900, 700); win->Unlock(); }
+    snooze(200000);
     Track t = MakeMidiTrack(project, { { 60, 100, 0, 4800 } }, "dock-roll");
     const TrackId tid = t.id;
     const ClipId  cid = t.midiClips.front().id;
@@ -5303,24 +5334,27 @@ static void TestRollModelSync(MainWindow* win, Project& project,
     const float laneTop = viewH - Themed(64.0f);
     // The y of a pitch's row, in the roll's own metrics (the toolbar's height
     // plus the semitone rows), half a row down so the click is mid-row.
+    float gridTop = 0;
+    if (win->Lock()) { gridTop = roll->GridTopForTest(); win->Unlock(); }
     auto rowY = [&](int pitch) {
-        return Themed(28.0f) + (float)(96 - pitch) * Themed(12.0f)
-             + Themed(6.0f);
+        float y = -1;
+        if (win->Lock()) { y = roll->PitchCenterYForTest(pitch); win->Unlock(); }
+        return y;
     };
     auto aimOk = [&](float x, float y) {
         const bool in = x >= Themed(58.0f) && x <= viewW
-                     && y >= Themed(30.0f) && y < laneTop;
+                     && y >= gridTop && y < laneTop;
         if (!in)
             std::printf("  AIM MISS: (%.1f, %.1f) view %.0fx%.0f laneTop %.0f\n",
                         x, y, viewW, viewH, laneTop);
         return in;
     };
     CHECK(scroll0 == 0);                                        // the park worked
-    CHECK(rowY(96) > Themed(30.0f) && rowY(96) < laneTop);   // the audition key
-    CHECK(rowY(95) > Themed(30.0f) && rowY(95) < laneTop);   // the notes' rows
-    CHECK(rowY(94) > Themed(30.0f) && rowY(94) < laneTop);
-    CHECK(rowY(93) > Themed(30.0f) && rowY(93) < laneTop);   // the drawn ones
-    CHECK(rowY(92) > Themed(30.0f) && rowY(92) < laneTop);
+    CHECK(rowY(96) > gridTop && rowY(96) < laneTop);   // the audition key
+    CHECK(rowY(95) > gridTop && rowY(95) < laneTop);   // the notes' rows
+    CHECK(rowY(94) > gridTop && rowY(94) < laneTop);
+    CHECK(rowY(93) > gridTop && rowY(93) < laneTop);   // the drawn ones
+    CHECK(rowY(92) > gridTop && rowY(92) < laneTop);
 
     // A key event for the window's FOCUS view. The token matters: a message
     // posted with the window's own token is not a "focus message"
@@ -6552,6 +6586,61 @@ static void TestShortcutsWindow(MainWindow* win) {
 
     HideOtherWindows(win);   // the window is ours; put it away like its close box
     CHECK(WaitQuiet());
+
+    // The unwrapped native text view asks for the entire help text as its
+    // minimum size. A scrolling window must still fit the display after its
+    // real layout settles, including the native frame and scrollbar, at both
+    // font scales. The final shortcut must remain reachable by that scrollbar.
+    const float savedScale = ThemeScaleOverride();
+    for (float scale : { 1.0f, 1.5f }) {
+        SetThemeScaleOverride(scale);
+        ApplyThemeToAllWindows();
+        auto* keys = new ShortcutsWindow();
+        keys->Show();
+        CHECK(WaitFor([&] {
+            if (keys->LockWithTimeout(1000000) != B_OK) return false;
+            keys->UpdateIfNeeded();
+            auto* text = dynamic_cast<BTextView*>(keys->FindView(kShortcutsTextView));
+            BScrollBar* bar = text ? text->ScrollBar(B_VERTICAL) : nullptr;
+            float min = 0, max = 0;
+            if (bar != nullptr) bar->GetRange(&min, &max);
+            const BRect screen = BScreen(keys).Frame();
+            const bool ready = text != nullptr && bar != nullptr && max > 0
+                && screen.Contains(keys->DecoratorFrame())
+                && keys->Frame().Contains(bar->ConvertToScreen(bar->Bounds()));
+            keys->Unlock();
+            return ready;
+        }));
+        if (keys->LockWithTimeout(1000000) == B_OK) {
+            auto* text = dynamic_cast<BTextView*>(keys->FindView(kShortcutsTextView));
+            BScrollBar* bar = text ? text->ScrollBar(B_VERTICAL) : nullptr;
+            CHECK(text != nullptr && bar != nullptr);
+            CHECK(BScreen(keys).Frame().Contains(keys->DecoratorFrame()));
+            if (text != nullptr && bar != nullptr) {
+                CHECK(keys->Frame().Contains(bar->ConvertToScreen(bar->Bounds())));
+                float min = 0, max = 0;
+                bar->GetRange(&min, &max);
+                CHECK(max > min);
+                bar->SetValue(max);
+                float lineHeight = 0;
+                const BPoint finalLine = text->PointAt(text->TextLength() - 2, &lineHeight);
+                const BRect visible = text->Bounds();
+                CHECK(visible.top > 0);
+                CHECK(finalLine.y >= visible.top
+                    && finalLine.y + lineHeight <= visible.bottom + Themed(4.0f));
+                bar->SetValue(min);
+                keys->UpdateIfNeeded();
+            }
+            keys->Unlock();
+        } else {
+            CHECK(false);
+        }
+        Shot(scale == 1.0f ? "shortcuts-100" : "shortcuts-150");
+        if (keys->LockWithTimeout(1000000) == B_OK) keys->Quit();
+        else CHECK(false);
+    }
+    SetThemeScaleOverride(savedScale);
+    ApplyThemeToAllWindows();
 }
 
 // The map's transport and navigation keys, driven as real key events: the
@@ -6969,20 +7058,10 @@ static void TestMetering(MainWindow* win, Project& project, CommandStack& stack)
 // it means to ask for, and DawSegments lays its segments out from the label
 // widths (+ Themed(16) each, scaled to the control's bounds), so the same
 // computation is repeated here over the labels the window passes.
-static BPoint SegmentClickPoint(BView* seg, int index) {
-    static const char* const kLabels[] = { "Editor", "Samples", "Plugins" };
-    const int count = (int)(sizeof(kLabels) / sizeof(kLabels[0]));
-    float w[3] = { 0.0f, 0.0f, 0.0f };
-    float total = 0.0f;
-    for (int i = 0; i < count; i++) {
-        w[i] = be_plain_font->StringWidth(kLabels[i]) + Themed(16.0f);
-        total += w[i];
-    }
-    const BRect b = seg->Bounds();
-    const float scale = total > 0.0f ? b.Width() / total : 1.0f;
-    float x = b.left;
-    for (int i = 0; i < index; i++) x += w[i] * scale;
-    return BPoint(x + w[index] * scale * 0.5f, (b.top + b.bottom) * 0.5f);
+static BPoint SegmentClickPoint(BView* view, int index) {
+    auto* segments = dynamic_cast<DawSegments*>(view);
+    const BRect r = segments ? segments->SegmentBounds(index) : BRect();
+    return BPoint((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f);
 }
 
 // The colour a stock list (a "well") must carry in the ACTIVE mode: exactly
@@ -7118,16 +7197,15 @@ static void TestInputMonitor(MainWindow* win, Project& project,
         };
         attach();
         e->Start();
-        CHECK(WaitFor([&] { attach(); return win->MasterPeakL() > 0.3f; },
-                      8000000));
-        // ... and it is the SOURCE's level: monitor-only plays no clips, so the
-        // meter is the monitored input and nothing else.
-        CHECK(std::fabs(win->MasterPeakL() - 0.4f) < 0.06f);
-        // The TRACK's meter carries the same level: that is the reading an
-        // armed, monitoring track is for.
+        // Stop/Load preserves the previous playback peak until the next audio
+        // callback. Wait for this source's level on both meters rather than
+        // accepting an old playback peak merely because it exceeds 0.3.
         CHECK(WaitFor([&] {
             attach();
-            return std::fabs(e->TrackPeakL(probe.id) - 0.4f) < 0.06f;
+            const float master = win->MasterPeakL();
+            const float track = e->TrackPeakL(probe.id);
+            return std::fabs(master - 0.4f) < 0.06f
+                && std::fabs(track - 0.4f) < 0.06f;
         }, 8000000));
 
         // A source at another rate is resampled, not dropped — a 44.1 kHz
@@ -7302,7 +7380,6 @@ static void TestTransportBar(MainWindow* win, Project& project) {
     const int kLoop = (int)TransportButton::Loop;
     const int kClick = (int)TransportButton::Click;
     const int kPunch = (int)TransportButton::Punch;
-    const int kZoomIn = (int)TransportButton::ZoomIn;
 
     // Play / Stop: the two the bar has always had, now through the same hit
     // test as the rest.
@@ -7350,7 +7427,7 @@ static void TestTransportBar(MainWindow* win, Project& project) {
     click(kRewind);                            // already at the first bar
     CHECK(WaitFor([&] { return playhead() == 0; }));
 
-    // The zoom pair still zooms (it moved; its action did not).
+    // Arrangement zoom remains available through its command and tool strip.
     {
         double before = 0.0, after = 0.0;
         auto framesPerPixel = [&] {
@@ -7366,7 +7443,7 @@ static void TestTransportBar(MainWindow* win, Project& project) {
             return fpp;
         };
         before = framesPerPixel();
-        click(kZoomIn);
+        win->PostMessage('zmin');
         CHECK(WaitFor([&] { after = framesPerPixel(); return after < before * 0.75; }));
     }
 
@@ -7805,18 +7882,39 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         snooze(200000);
     }
 
+    if (!win->BrowserShown()) {
+        win->PostMessage(MSG_TOGGLE_BROWSER);
+        snooze(200000);
+    }
+
     // The real switch: a click on the strip's segmented control, whose
     // MouseDown picks the segment under the pointer and Invokes the page it
     // selected. The old test posted MSG_DOCK_PAGE with its own hand-written
     // "index", which is exactly how a control that never sent one passed.
     DawSegments* segments = nullptr;
     win->Lock();
-    segments = dynamic_cast<DawSegments*>(win->FindView("dockpages"));
+    segments = dynamic_cast<DawSegments*>(win->FindView("browserpages"));
     win->Unlock();
     CHECK(segments != nullptr);
     if (segments == nullptr) return;
 
     auto clickPage = [&](int index) {
+        if (index == 0) {
+            if (win->Lock()) {
+                if (BControl* close = dynamic_cast<BControl*>(win->FindView("browserclose")))
+                    close->Invoke();
+                win->Unlock();
+            }
+            CHECK(WaitFor([&] { return !win->BrowserShown(); }));
+            BMessage editor(MSG_DOCK_PAGE); editor.AddInt32("index", 0);
+            win->PostMessage(&editor);
+            return;
+        }
+        if (!win->BrowserShown()) {
+            win->PostMessage(MSG_TOGGLE_BROWSER);
+            CHECK(WaitFor([&] { return win->BrowserShown(); }));
+            snooze(200000);
+        }
         BPoint at, screen;
         bool shown = false;
         win->Lock();
@@ -7826,7 +7924,7 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         // process, and the VM, down with it).
         shown = segments->Window() != nullptr;
         if (shown) {
-            at = SegmentClickPoint(segments, index);
+            at = SegmentClickPoint(segments, index - 1);
             screen = segments->ConvertToScreen(at);
         }
         win->Unlock();
@@ -7848,7 +7946,8 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
             sel = segments->Selected();
             win->Unlock();
         }
-        return sel == page;
+        return page == 0 ? !win->BrowserShown()
+                         : win->BrowserShown() && sel == page - 1;
     };
 
     // Samples: the middle segment. The page's view is in the body, the other
@@ -7898,7 +7997,7 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
             std::string s;
             if (win->LockWithTimeout(1000000) == B_OK) {
                 if (BStringView* t = dynamic_cast<BStringView*>(
-                        win->FindView("edtitle")))
+                        win->FindView("browsertitle")))
                     s = t->Text() ? t->Text() : "";
                 win->Unlock();
             }
@@ -7947,11 +8046,11 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
     {
         win->Lock();
         float closeRight = -1.0f, stripRight = -1.0f, popLeft = -1.0f;
-        if (BView* strip = win->FindView("dockhead"))
+        if (BView* strip = win->FindView("browserhead"))
             stripRight = strip->Bounds().right;
-        if (BView* close = win->FindView("dockclose"))
+        if (BView* close = win->FindView("browserclose"))
             closeRight = close->Frame().right;
-        if (BView* pop = win->FindView("popout"))
+        if (BView* pop = win->FindView("browserpop"))
             popLeft = pop->Frame().left;
         win->Unlock();
         // The strip spans the window it lives in: a dock that keeps an older,
@@ -7974,7 +8073,7 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
                             v->Frame().bottom, v->MinSize().width);
             else std::printf("    %s: not found\n", n);
         };
-        dump("dock"); dump("dockhead"); dump("pluginbrowserview"); dump("list");
+        dump("browser"); dump("browserhead"); dump("pluginbrowserview"); dump("list");
         win->Unlock();
         CHECK(closeRight > 0.0f && stripRight > 0.0f && closeRight <= stripRight);
         CHECK(popLeft > 0.0f && popLeft < closeRight);
@@ -8126,7 +8225,7 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
     // to the editor page and hides itself, as its own Pop out does.
     {
         const int before = VisibleWindows();
-        win->PostMessage(MSG_POP_OUT_EDITOR);   // the strip's Pop out
+        win->PostMessage(MSG_POP_OUT_BROWSER);   // the browser's Pop out
         CHECK(WaitFor([&] { return VisibleWindows() == before + 1; }));
         snooze(300000);
         Shot("browser-window-popped");
@@ -8140,7 +8239,7 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         CHECK(WaitFor([&] { return VisibleWindows() == before; }));
         CHECK(WaitFor([&] {
             if (win->LockWithTimeout(1000000) != B_OK) return false;
-            const bool gone = win->FindView("dock") == nullptr;   // hidden, as
+            const bool gone = win->FindView("browser") == nullptr;   // hidden, as
             win->Unlock();                                        // Pop out does
             return gone;
         }));
@@ -8255,10 +8354,10 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         win->Unlock();
         CHECK(other != kInvalidTrackId && !otherName.empty());
 
-        win->PostMessage(MSG_TOGGLE_DOCK);
+        win->PostMessage(MSG_TOGGLE_BROWSER);
         CHECK(WaitFor([&] {
             if (win->LockWithTimeout(1000000) != B_OK) return false;
-            const bool gone = win->FindView("dock") == nullptr;
+            const bool gone = win->FindView("browser") == nullptr;
             win->Unlock();
             return gone;
         }));
@@ -8268,15 +8367,15 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         snooze(250000);
         bool hidden = false;
         if (win->LockWithTimeout(1000000) == B_OK) {
-            hidden = win->FindView("dock") == nullptr;
+            hidden = win->FindView("browser") == nullptr;
             win->Unlock();
         }
         CHECK(hidden);                 // the selection did not re-open it
 
-        win->PostMessage(MSG_TOGGLE_DOCK);   // back up for what follows
+        win->PostMessage(MSG_TOGGLE_BROWSER);   // back up for what follows
         CHECK(WaitFor([&] {
             if (win->LockWithTimeout(1000000) != B_OK) return false;
-            const bool ok = win->FindView("dock") != nullptr;
+            const bool ok = win->FindView("browser") != nullptr;
             win->Unlock();
             return ok;
         }));
@@ -8285,7 +8384,7 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         std::string title;
         if (win->LockWithTimeout(1000000) == B_OK) {
             if (BStringView* tv =
-                    dynamic_cast<BStringView*>(win->FindView("edtitle")))
+                    dynamic_cast<BStringView*>(win->FindView("browsertitle")))
                 title = tv->Text();
             win->Unlock();
         }
@@ -8339,10 +8438,7 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         CHECK(WaitFor([&] { return VisibleWindows() == before; }));
     }
 
-    // A region opened while a BROWSER page is showing: the docked roll takes
-    // the body, it does not land beside the browser. Adding it without
-    // switching pages left TWO children in the body (they split the pane) while
-    // the strip still named the browser (T2 review).
+    // Opening a region leaves the side browser available alongside the editor.
     {
         clickPage(1);   // Samples up
         CHECK(WaitFor([&] {
@@ -8358,12 +8454,12 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         CHECK(WaitFor([&] {
             if (win->LockWithTimeout(1000000) != B_OK) return false;
             const bool ok = win->FindView("roll") != nullptr
-                         && win->FindView("samplebrowserview") == nullptr
+                         && win->FindView("samplebrowserview") != nullptr
                          && win->FindView("pluginbrowserview") == nullptr;
             win->Unlock();
             return ok;
         }));
-        CHECK(onPage(0));
+        CHECK(onPage(1));
         Shot("dock-editor-over-browser");
     }
 
@@ -8389,7 +8485,9 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
         }));
 
         AppSettings s;
-        s.dockPage = 2;                 // Plugins
+        s.dockPage = 0;                 // Editor
+        s.browserPage = 2;             // Plugins
+        s.browserVisible = true;
         s.bottomVisible = true;
         s.inspectorVisible = true;
         s.bottomHeight = dockH;
@@ -8416,7 +8514,7 @@ static void TestDockPages(MainWindow* win, Project& project, CommandStack* stack
             const bool ok = win->FindView("dock") != nullptr
                          && win->FindView("pluginbrowserview") != nullptr
                          && win->FindView("samplebrowserview") == nullptr
-                         && win->FindView("roll") == nullptr;
+                         && win->FindView("roll") != nullptr;
             win->Unlock();
             return ok;
         }));
@@ -9658,10 +9756,14 @@ static void TestUxMixer(MainWindow* win, Project& project, CommandStack* stack) 
     // drops it. Real events from the app_server carry the preferred token,
     // which is what makes this the faithful way to drive them.
     {
-        BPoint click(50.0f, 0.0f);        // on the strip's NAME bar
+        BPoint click;                  // on the strip's NAME bar
         BPoint screen = click;
         if (mixer->LockWithTimeout(1000000) == B_OK) {
-            click.y = strips->Bounds().Height() - 12.0f;
+            strips->SetScrollX(0.0f);
+            const BRect name = strips->ControlRect(0, MixerStripsView::Control::Name);
+            CHECK(name.IsValid());
+            click = BPoint((name.left + name.right) * .5f,
+                           (name.top + name.bottom) * .5f);
             screen = strips->ConvertToScreen(click);
             mixer->Unlock();
         }
@@ -9899,6 +10001,15 @@ static void TestUxMixer(MainWindow* win, Project& project, CommandStack* stack) 
         std::printf("  before Open: %d window(s) up\n", upBefore);
         CHECK(upBefore >= 4);   // main + mixer + effects + sends
 
+        int64 oldGeneration = 0;
+        if (win->Lock()) { oldGeneration = win->ProjectGeneration(); win->Unlock(); }
+        win->PostMessage(MSG_DOCK_MIXER);
+        CHECK(WaitFor([&] {
+            if (!win->Lock()) return false;
+            const bool visible = win->FindView("dockedmixer") != nullptr;
+            win->Unlock(); return visible;
+        }));
+
         // Dirty the project first, so the unsaved-changes prompt is the one
         // that appears (and Discard is the answer that loads).
         if (win->LockWithTimeout(1000000) == B_OK) {
@@ -9925,7 +10036,30 @@ static void TestUxMixer(MainWindow* win, Project& project, CommandStack* stack) 
         CHECK(WaitFor([&] { return VisibleWindows() == 1; }, 20000000));
         std::printf("  after Open: %d window(s) up\n", VisibleWindows());
         CHECK(!WindowUp("Mixer"));
+        CHECK(WaitFor([&] {
+            if (!win->Lock()) return false;
+            auto* console = dynamic_cast<MixerStripsView*>(win->FindView("dockedmixer"));
+            const bool fresh = console && console->Strips().size() == 1
+                && console->Strips().front().name == "ux-opened"
+                && console->MasterPeaks().first == 0
+                && !console->ClipLatched(0);
+            win->Unlock(); return fresh;
+        }));
         CHECK(!WindowUp("Sends \xE2\x80\x94 ux-a"));
+        // Already queued console intents keep their original project address.
+        BMessage stale(kMsgApplyMix);
+        stale.AddInt64("ui_project", oldGeneration);
+        stale.AddInt64("track", 1); stale.AddFloat("gain", .2f);
+        stale.AddFloat("pan", .5f); stale.AddBool("mute", true);
+        stale.AddBool("solo", false);
+        BMessage reply;
+        CHECK(BMessenger(win).SendMessage(&stale, &reply, 1000000, 1000000) == B_OK);
+        if (win->Lock()) {
+            CHECK(project.Tracks().front().gain == 1.0f);
+            CHECK(!project.Tracks().front().muted);
+            CHECK(!stack->IsDirty());
+            win->Unlock();
+        }
         std::remove(openPath);
     }
 
@@ -10058,6 +10192,13 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 }
 #endif
 
+#include "ui_commercial_controls.h"
+#include "ui_commercial_inspector.h"
+#include "ui_commercial_mixer.h"
+#include "ui_commercial_workspace.h"
+#include "ui_commercial_native.h"
+#include "ui_lv2_audio_feed.h"
+
 static int32 TestThread(void*) {
     // A leftover recovery file makes the window open its "Recover?" alert when
     // the window is built, and that alert BLOCKS the window thread until
@@ -10071,6 +10212,10 @@ static int32 TestThread(void*) {
     // the button that leaves this run's own project alone, which is what the
     // first test, and every screenshot after it, expects to see.
     AnswerAlertWhenUp("Recover", 0, 4000000);
+
+    TestCommercialSharedWidgets();
+    TestCommercialInspector();
+    TestCommercialMixer();
 
     // One project for the whole run: windows come and go, the model stays, and
     // nothing is freed while a looper could still be reading it.
@@ -10087,6 +10232,33 @@ static int32 TestThread(void*) {
     snooze(300000);
     Shot("startup");
 
+    const char* focused = std::getenv("DAW_UI_CASE");
+    if (focused && std::strcmp(focused, "workspace") == 0) {
+        // Stress the same visible rack and monitoring path without the full
+        // preceding editing suite, for profiling and native-loop diagnosis.
+        for (int i = 0; i < 36; i++) {
+            const std::string name = "monitor-" + std::to_string(i);
+            CHECK(LockedAddTrack(win, project, MakeMidiTrack(project,
+                {{60, 90, 0, 24000}}, name.c_str())));
+        }
+        TestInputMonitor(win, project, stack);
+        TestMixerStripExtras(win, project);
+        TestDockPages(win, project, &stack);
+        TestCommercialWorkspace(win, project, stack, peaks);
+        TestThemeMode(win);
+    } else if (focused && std::strcmp(focused, "visual") == 0) {
+        // Recapture marker and widget windows without preceding playback
+        // when the VM's blanker interrupted only these screenshots.
+        TestArrangeTracks(win, project, &stack);
+        TestWidgetKit(win);
+    } else if (focused && std::strcmp(focused, "files") == 0) {
+        TestFileMenuFlows(win, project, stack);
+    } else if (focused && std::strcmp(focused, "lv2audio") == 0) {
+#ifdef DAW_HAVE_LV2
+        TestLv2EditorWiring(win, project, stack);
+        TestLv2AudioAnalysis(win, project, stack);
+#endif
+    } else {
     TestMessageRoundTrip(win, project);
     TestPianoRollQuantize(win, project, stack);
     TestPianoRollCcLane(win, project);
@@ -10103,6 +10275,7 @@ static int32 TestThread(void*) {
     TestAboutBox(win);
 #ifdef DAW_HAVE_LV2
     TestLv2EditorWiring(win, project, stack);
+    TestLv2AudioAnalysis(win, project, stack);
     TestLv2InsertPresets(win, project);
 #endif
     TestErrorReports(win, project, stack);
@@ -10146,7 +10319,10 @@ static int32 TestThread(void*) {
     TestUxMixer(win, project, &stack);
     // The theme switch flips the whole process and puts it back; last, so no
     // other test's shots depend on the mode it leaves behind.
+    TestCommercialWorkspace(win, project, stack, peaks);
     TestThemeMode(win);
+
+    }
 
     std::printf("\nui_functional_tests: %d checks, %d failures\n", g_checks,
                 g_fails);

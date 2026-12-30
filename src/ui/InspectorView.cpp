@@ -17,6 +17,8 @@
 
 #include <PopUpMenu.h>
 #include <MenuItem.h>
+#include <Region.h>
+#include <ScrollBar.h>
 #include <Window.h>
 
 #include <algorithm>
@@ -31,13 +33,74 @@ InspectorView::InspectorView(BRect frame, Project* project, CommandStack* stack)
             // Full update on resize: the bottom rows are anchored to the
             // bottom edge, so a pane resize moves everything below the pan
             // knob, not just the strip it exposes.
-            B_WILL_DRAW | B_SUPPORTS_LAYOUT | B_FULL_UPDATE_ON_RESIZE),
+            B_WILL_DRAW | B_FRAME_EVENTS | B_SUPPORTS_LAYOUT
+                | B_FULL_UPDATE_ON_RESIZE),
       fProject(project), fStack(stack) {
+    // A real native scrollbar controls only the signal-flow rack. The channel
+    // controls stay pinned, so an editor dock or a long insert chain cannot
+    // push the fader through the record/mute rows.
+    fSignalBar = new MixerScrollBar("inspector-signal-scroll", B_VERTICAL,
+                                   0.0f, 0.0f,
+                                   [this](float v) { SetSignalScroll(v); });
+    fSignalBar->SetResizingMode(B_FOLLOW_NONE);
+    AddChild(fSignalBar);
     ApplyTheme();
 }
 
 void InspectorView::ApplyTheme() {
     SetViewColor(ColHeader());
+    SetLowColor(ColHeader());
+    const BFont font = ThemeFont();
+    SetFont(&font);
+    if (fSignalBar) {
+        fSignalBar->SetViewColor(ColHeader());
+        fSignalBar->SetLowColor(ColHeader());
+        fSignalBar->Invalidate();
+    }
+    Layout();
+    Invalidate();
+}
+
+void InspectorView::SetTrack(TrackId id) {
+    if (id != fTrack) {
+        // A selection change finishes an in-flight level edit against its
+        // original track. Insert drags are cancelled instead of opening an
+        // editor unexpectedly while the selection is moving.
+        if (fDrag == Drag::Fader || fDrag == Drag::Pan)
+            MouseUp(BPoint());
+        fDrag = Drag::None;
+        fDragTrack = fDragFxTrack = kInvalidTrackId;
+        fDragFxFrom = fDragFxTo = -1;
+        fTrack = id;
+        fSignalScroll = 0.0f;
+        fPeakL = fPeakR = 0.0f;
+        fHoldL.Reset(); fHoldR.Reset();
+        fClipL.Reset(); fClipR.Reset();
+        Layout();
+    }
+    Invalidate();
+}
+
+BSize InspectorView::MinSize() {
+    return BSize(Themed(168.0f), Themed(264.0f));
+}
+
+void InspectorView::FrameResized(float width, float height) {
+    BView::FrameResized(width, height);
+    Layout();
+    Invalidate();
+}
+
+void InspectorView::SetSignalScroll(float offset) {
+    offset = std::max(0.0f, std::min(offset, fSignalRange));
+    if (offset == fSignalScroll) return;
+    fSignalScroll = offset;
+    Invalidate(fSignalViewport);
+}
+
+bool InspectorView::SignalHit(BRect rect, BPoint where) const {
+    return rect.IsValid() && fSignalViewport.Contains(where)
+        && rect.Contains(where);
 }
 
 const Track* InspectorView::CurrentTrack() const {
@@ -83,91 +146,123 @@ static bool InsertAvailable(const EffectDesc& d) {
     return true;
 }
 
-// Insert-slot list metrics. Rows are compact because the strip is shared with
-// the fader and meter; kMaxFxRows caps the block so a long chain cannot squeeze
-// them out.
-static constexpr float  kFxRowH   = 17.0f;
+// Insert rows share their geometry with their drag and bypass targets. Their
+// height accommodates a scaled native font, including the empty/add row.
+static constexpr float  kFxRowH = 23.0f;
 static constexpr size_t kMaxFxRows = 6;
-// The bypass dot sits at the right end of a row.
-static constexpr float  kFxDotW   = 14.0f;
+static constexpr float  kFxDotW = 16.0f;
 
 BRect InspectorView::FxRowRect(int i) const {
     if (i < 0 || i >= fFxRows) return BRect();
-    const float top = fFxSlotsR.top + i * kFxRowH;
-    return BRect(fFxSlotsR.left, top, fFxSlotsR.right, top + kFxRowH - 2.0f);
+    const float top = fFxSlotsR.top + i * Themed(kFxRowH);
+    return BRect(fFxSlotsR.left, top, fFxSlotsR.right,
+                 top + Themed(kFxRowH - 2.0f));
 }
 
 void InspectorView::Layout() {
-    const float w = Bounds().Width();
-    const float pad = 10.0f;
-    const float bw = w - pad * 2.0f;       // full-width control
-    const float hw = (bw - 6.0f) * 0.5f;   // half-width (two side by side)
+    const BRect b = Bounds();
+    const float pad = Themed(12.0f), gap = Themed(6.0f);
+    const float left = b.left + pad, right = b.right - pad;
+    const float half = (right - left - gap) * 0.5f;
+    const float row = Themed(23.0f);
+    fHeaderR = BRect(b.left, b.top, b.right, b.top + Themed(58.0f));
 
-    // Top-to-bottom in SIGNAL-FLOW order, the way a console strip reads:
-    // input -> inserts -> sends -> output -> group -> automation, then the
-    // pan/fader controls, and finally the per-track switches. The transport-ish
-    // buttons (record, monitor, mute, solo) sit at the bottom where they are a
-    // constant target, instead of at the top pushing the signal path down.
-    float y = 46.0f;
+    // Footer is pinned and measured from the bottom, including the space for
+    // the fader cap and its numeric readout above Record/Monitor.
+    const float muteTop = b.bottom - Themed(8.0f) - row;
+    const float armTop = muteTop - gap - row;
+    fMuteR = BRect(left, muteTop, left + half, muteTop + row);
+    fSoloR = BRect(left + half + gap, muteTop, right, muteTop + row);
+    fArmR = BRect(left, armTop, left + half, armTop + row);
+    fMonR = BRect(left + half + gap, armTop, right, armTop + row);
+    fGainValueR = BRect(left, armTop - Themed(24.0f), right,
+                       armTop - Themed(5.0f));
+    const float faderBottom = fGainValueR.top - Themed(9.0f);
 
-    // 1. Input selection.
-    fInputR = BRect(pad, y, pad + bw, y + 20); y += 26;
+    // Leave at least one rack row visible in a short arrangement pane. The
+    // minimum size guarantees a usable fader; tall panes devote the additional
+    // space to routing and inserts rather than stretching the switches.
+    const bool compact = b.Height() < Themed(340.0f);
+    const float channelTop = std::max(fHeaderR.bottom + Themed(59.0f),
+        faderBottom - Themed(compact ? 92.0f : 145.0f));
+    fChannelR = BRect(b.left, channelTop, b.right, fGainValueR.bottom);
+    fSignalViewport = BRect(left, fHeaderR.bottom + Themed(7.0f), right,
+                             channelTop - Themed(8.0f));
+    const float channelCx = (left + right) * 0.5f;
+    fPanR = BRect(left + Themed(18.0f), channelTop + Themed(7.0f),
+                  left + Themed(56.0f), channelTop + Themed(45.0f));
+    if (compact)
+        fPanR = BRect(left + Themed(3.0f), channelTop + Themed(19.0f),
+                      left + Themed(35.0f), channelTop + Themed(51.0f));
+    const float faderTop = compact ? channelTop + Themed(10.0f)
+                                   : fPanR.bottom + Themed(14.0f);
+    const float faderCx = compact ? channelCx + Themed(20.0f)
+                                  : channelCx - Themed(19.0f);
+    fFaderR = BRect(faderCx - Themed(17.0f), faderTop,
+                    faderCx + Themed(17.0f), faderBottom);
+    fLampR = BRect(fFaderR.right + Themed(12.0f), faderTop,
+                   fFaderR.right + Themed(33.0f), faderTop + Themed(7.0f));
+    const float meterTop = fLampR.bottom + Themed(3.0f);
+    fMeterLR = BRect(fLampR.left, meterTop,
+                     fLampR.left + Themed(9.0f), faderBottom);
+    fMeterRR = BRect(fLampR.right - Themed(9.0f), meterTop,
+                     fLampR.right, faderBottom);
+    fMeterR = BRect(fLampR.left, faderTop, fLampR.right, faderBottom);
 
-    // 2. Instrument (MIDI voice), then the inserts. The instrument gets its own
-    //    full-width row above them, so the one-voice-plus-N-inserts model reads
-    //    correctly rather than looking like just another insert.
     const Track* t = CurrentTrack();
-    if (t && t->type == TrackType::Midi) {
-        fInstR = BRect(pad, y, pad + bw, y + 20);
-        y += 26;
-    } else {
-        fInstR = BRect();
-    }
-
     const size_t nfx = t ? t->fx.size() : 0;
-    fFxRows   = (int)(nfx < kMaxFxRows ? nfx + 1 : kMaxFxRows);
-    fFxSlotsR = BRect(pad, y, pad + bw, y + fFxRows * kFxRowH);
-    y += fFxRows * kFxRowH + 6;
-    fFxR = BRect();                    // the old single "FX n" button is gone
+    fFxRows = (int)std::min(nfx + 1, kMaxFxRows);
+    const bool midi = t && t->type == TrackType::Midi;
+    const float titleH = Themed(18.0f), sectionGap = Themed(9.0f);
+    // Measure once to decide whether to reserve the native scroll rail.
+    const float contentH = titleH * (midi ? 6 : 5)
+        + row * (midi ? 6 : 5) + Themed(kFxRowH) * fFxRows
+        + sectionGap * (midi ? 6 : 5) + gap;
+    fSignalRange = std::max(0.0f, contentH - fSignalViewport.Height());
+    fSignalScroll = std::max(0.0f, std::min(fSignalScroll, fSignalRange));
+    const bool scrolling = t && fSignalRange > 0.0f;
+    const float barW = Themed(14.0f);
+    const float fieldRight = scrolling ? right - barW - Themed(5.0f) : right;
+    fSignalViewport.right = fieldRight;
 
-    // 3-5. Sends, output, group -- one full-width row each, in the order the
-    //      signal actually leaves the strip.
-    fSendsR = BRect(pad, y, pad + bw, y + 20); y += 26;
-    fOutR   = BRect(pad, y, pad + bw, y + 20); y += 26;
-    fGroupR = BRect(pad, y, pad + bw, y + 20); y += 26;
+    float y = fSignalViewport.top - fSignalScroll;
+    auto title = [&](BRect& r) {
+        r = BRect(left, y, fieldRight, y + titleH);
+        y += titleH;
+    };
+    auto field = [&](BRect& r) {
+        r = BRect(left, y, fieldRight, y + row);
+        y += row + sectionGap;
+    };
+    title(fInputTitleR); field(fInputR);
+    if (midi) { title(fInstTitleR); field(fInstR); }
+    else { fInstR = BRect(); fInstTitleR = BRect(); }
+    title(fFxTitleR);
+    fFxSlotsR = BRect(left, y, fieldRight, y + Themed(kFxRowH) * fFxRows);
+    y = fFxSlotsR.bottom + sectionGap;
+    title(fSendsTitleR); field(fSendsR);
+    title(fOutputTitleR); field(fOutR);
+    // A group belongs to output control, rather than a seventh section.
+    fGroupR = BRect(left, y - sectionGap + gap, fieldRight,
+                    y - sectionGap + gap + row);
+    y = fGroupR.bottom + sectionGap;
+    title(fAutoTitleR); field(fAutoR);
 
-    // 6. Automation.
-    fAutoR  = BRect(pad, y, pad + bw, y + 20);
-    y += 20 + 20;                      // button + the labelled gap before "Pan"
-
-    // 7. Pan knob (centred); its "Pan" label sits in the gap above it.
-    const float knob = 46.0f;
-    fPanR = BRect(w * 0.5f - knob * 0.5f, y, w * 0.5f + knob * 0.5f, y + knob);
-    y += knob + 18;
-
-    // Bottom-anchored rows, measured UP from the bottom edge so they stay put
-    // however tall the insert list grows: mute/solo last, record/monitor above
-    // it, and the fader's dB readout above that.
-    const float msY  = Bounds().bottom - 24.0f;
-    const float recY = msY - 26.0f;
-    fMuteR = BRect(pad,          msY, pad + hw, msY + 20);
-    fSoloR = BRect(pad + hw + 6, msY, pad + bw, msY + 20);
-    fArmR  = BRect(pad,          recY, pad + hw, recY + 20);
-    fMonR  = BRect(pad + hw + 6, recY, pad + bw, recY + 20);
-
-    // 8. Fader + VU meter, filling whatever is left between the pan knob and
-    //    the bottom rows. Clamped so a long insert list cannot invert it.
-    float bottom = recY - 20.0f;
-    if (bottom < y + 40.0f) bottom = y + 40.0f;
-    fFaderR = BRect(w * 0.5f - 42.0f, y, w * 0.5f - 4.0f, bottom);
-    // The meter block: a clip lamp over a stereo bar PAIR (package 52). One bar
-    // for the louder channel could not say WHICH channel was hot, and had no
-    // hold and no lamp at all.
-    fLampR    = BRect(w * 0.5f + 6.0f, y, w * 0.5f + 24.0f, y + 7.0f);
-    const float mTop = y + 9.0f;
-    fMeterLR  = BRect(w * 0.5f + 6.0f,  mTop, w * 0.5f + 14.0f, bottom);
-    fMeterRR  = BRect(w * 0.5f + 16.0f, mTop, w * 0.5f + 24.0f, bottom);
-    fMeterR   = BRect(w * 0.5f + 6.0f, y, w * 0.5f + 24.0f, bottom);
+    if (fSignalBar) {
+        const BRect rail(right - barW, fSignalViewport.top, right,
+                          fSignalViewport.bottom);
+        if (fSignalBar->Frame() != rail) {
+            fSignalBar->MoveTo(rail.LeftTop());
+            fSignalBar->ResizeTo(rail.Width(), rail.Height());
+        }
+        fSignalBar->SetRange(0.0f, fSignalRange);
+        fSignalBar->SetProportion(contentH > 0.0f
+            ? std::min(1.0f, fSignalViewport.Height() / contentH) : 1.0f);
+        fSignalBar->SetSteps(row, std::max(row, fSignalViewport.Height() - row));
+        fSignalBar->SetValue(fSignalScroll);
+        if (scrolling && fSignalBar->IsHidden()) fSignalBar->Show();
+        else if (!scrolling && !fSignalBar->IsHidden()) fSignalBar->Hide();
+    }
 }
 
 // The selected track's output peaks, with the holds and the lamp latches moved
@@ -183,179 +278,208 @@ void InspectorView::SetMeter(float l, float r) {
     Invalidate(fLampR);
 }
 
+// Draw every string against its actual hit rectangle. Button labels and track
+// names may come from the project, so even a very long routing name must stay
+// inside the inspector's column.
+static void InspectorText(BView* view, BRect rect, const char* text,
+                          rgb_color color, bool centered = false) {
+    if (!rect.IsValid()) return;
+    BString label(text);
+    view->TruncateString(&label, B_TRUNCATE_END,
+                         std::max(0.0f, rect.Width() - Themed(4.0f)));
+    font_height fh;
+    view->GetFontHeight(&fh);
+    const float x = centered
+        ? (rect.left + rect.right - view->StringWidth(label.String())) * 0.5f
+        : rect.left;
+    const float y = (rect.top + rect.bottom + fh.ascent - fh.descent) * 0.5f;
+    view->SetHighColor(color);
+    view->DrawString(label.String(), BPoint(x, y));
+}
+
+static void InspectorField(BView* view, BRect rect, const char* text,
+                           bool active = false, rgb_color accent = ColAccent()) {
+    if (!rect.IsValid()) return;
+    BString label(text);
+    view->TruncateString(&label, B_TRUNCATE_END,
+                         std::max(0.0f, rect.Width() - Themed(12.0f)));
+    DrawButton(view, rect, label.String(), active, accent);
+}
+
+static void InspectorSection(BView* view, BRect rect, const char* text) {
+    if (!rect.IsValid()) return;
+    BFont small = ThemeFontSmall();
+    view->SetFont(&small);
+    InspectorText(view, rect, text, ColTextDim());
+    const float start = rect.left + view->StringWidth(text) + Themed(8.0f);
+    if (start < rect.right) {
+        view->SetHighColor(ColGrid());
+        const float y = (rect.top + rect.bottom) * 0.5f;
+        view->StrokeLine(BPoint(start, y), BPoint(rect.right, y));
+    }
+    const BFont font = ThemeFont();
+    view->SetFont(&font);
+}
+
 void InspectorView::Draw(BRect) {
     Layout();
+    const BRect b = Bounds();
+    const BFont font = ThemeFont();
+    SetFont(&font);
     SetHighColor(ColHeader());
-    FillRect(Bounds());
+    FillRect(b);
     SetHighColor(ColGrid());
-    StrokeLine(BPoint(Bounds().right, Bounds().top),
-               BPoint(Bounds().right, Bounds().bottom));
+    StrokeLine(BPoint(b.right, b.top), BPoint(b.right, b.bottom));
 
+    const float pad = Themed(12.0f);
     const Track* t = CurrentTrack();
+    BFont small = ThemeFontSmall();
+    SetFont(&small);
+    InspectorText(this, BRect(pad, Themed(6.0f), b.right - pad, Themed(21.0f)),
+                  "Inspector", ColTextDim());
     if (!t) {
-        SetHighColor(ColTextDim());
-        DrawString("No track selected", BPoint(12, 40));
+        SetFont(&font);
+        InspectorText(this, BRect(pad, Themed(31.0f), b.right - pad, Themed(52.0f)),
+                      "No track selected", ColText());
+        SetFont(&small);
+        InspectorText(this, BRect(pad, Themed(64.0f), b.right - pad, Themed(86.0f)),
+                      "Select a track to edit it.", ColTextDim());
         return;
     }
     const bool midi = t->type == TrackType::Midi;
-
-    // Header: color stripe + name + type.
-    SetHighColor(TrackColor(t->colorIndex));
-    FillRect(BRect(0, 0, Bounds().right, 4));
-    SetHighColor(ColText());
-    BFont bold(be_bold_font); bold.SetSize(13); SetFont(&bold);
-    DrawString(t->name.c_str(), BPoint(10, 24));
-    SetFont(be_plain_font);
-    SetHighColor(ColTextDim());
-    DrawString(midi ? "MIDI" : t->type == TrackType::Bus ? "Bus" : "Audio",
-               BPoint(10, 40));
-
     const rgb_color accent = midi ? ColMidiAccent() : ColAudioAccent();
-    // Bottom rows: record + monitoring, then mute + solo.
-    DrawButton(this, fArmR,  "Record", t->armed, ColRec());
-    DrawButton(this, fMonR,  "Monitor", t->inputMonitor, ColMon());
-    DrawButton(this, fMuteR, "Mute", t->muted,  ColMute());
-    DrawButton(this, fSoloR, "Solo", t->soloed, ColSolo());
+    SetHighColor(TrackColor(t->colorIndex));
+    FillRect(BRect(b.left, b.top, b.right, b.top + Themed(3.0f)));
+    const BFont bold = ThemeFontBold();
+    SetFont(&bold);
+    InspectorText(this, BRect(pad, Themed(22.0f), b.right - pad, Themed(39.0f)),
+                  t->name.c_str(), ColText());
+    SetFont(&small);
+    const char* type = midi ? "MIDI / instrument"
+        : t->type == TrackType::Bus ? "Bus / stereo"
+        : t->channels == TrackChannels::Mono ? "Audio / mono" : "Audio / stereo";
+    InspectorText(this, BRect(pad, Themed(39.0f), b.right - pad, Themed(55.0f)),
+                  type, ColTextDim());
+    SetFont(&font);
 
-    // Input source. The label comes from TrackInputs.h, the same place the
-    // arrangement header's In field gets its own -- the two cannot drift.
-    std::string inLabel = "In: ";
-    if (t->input.kind == InputSource::kMidi) {
-        std::string n = InputShortLabel(t->input);
-        inLabel += n.empty() ? std::string("set") : n;
-    } else {
-        inLabel += InputShortLabel(t->input);
-    }
-    // The In lamp: lit when an input is routed, in the monitor's own token --
-    // not a hand-picked green, which reads as a foreign rectangle on a light
-    // panel in System mode (UI_GUIDELINES §5; the mixer's strips use the same
-    // token for the same control, package 52).
-    DrawButton(this, fInputR, inLabel.c_str(),
-               t->input.kind != InputSource::kNone, ColMon());
+    // Clip the complete upper rack, including text and insert drop targets.
+    // Hit-testing uses this same viewport, so a scrolled row can never receive
+    // the footer's click even though its content rectangle extends behind it.
+    PushState();
+    BRegion rackClip;
+    rackClip.Set(fSignalViewport);
+    ConstrainClippingRegion(&rackClip);
+    InspectorSection(this, fInputTitleR, "Input");
+    InspectorSection(this, fInstTitleR, "Instrument");
+    InspectorSection(this, fFxTitleR, "Inserts");
+    InspectorSection(this, fSendsTitleR, "Sends");
+    InspectorSection(this, fOutputTitleR, "Output");
+    InspectorSection(this, fAutoTitleR, "Automation");
 
-    // Sends, output routing, group.
-    char sb[16];
-    std::snprintf(sb, sizeof(sb), "Sends %zu", t->sends.size());
-    DrawButton(this, fSendsR, sb, !t->sends.empty(), accent);
+    std::string input = InputShortLabel(t->input);
+    if (input.empty()) input = "Select input";
+    InspectorField(this, fInputR, input.c_str(),
+                   t->input.kind != InputSource::kNone, ColMon());
+    if (midi) InspectorField(this, fInstR, "Edit instrument", true, ColMidiAccent());
+    char sb[40];
+    if (t->sends.empty()) std::snprintf(sb, sizeof(sb), "Add / edit sends");
+    else std::snprintf(sb, sizeof(sb), "%zu sends / edit", t->sends.size());
+    InspectorField(this, fSendsR, sb, !t->sends.empty(), accent);
+    const Track* output = fProject->FindTrack(t->output);
+    const char* outputName = t->output == kInvalidTrackId ? "Master"
+        : output ? output->name.c_str() : "Missing bus";
+    InspectorField(this, fOutR, outputName, false);
+    char gb[32];
+    if (t->muteGroup > 0) std::snprintf(gb, sizeof(gb), "Mute group: %d", t->muteGroup);
+    else std::snprintf(gb, sizeof(gb), "Mute group: None");
+    InspectorField(this, fGroupR, gb, t->muteGroup > 0, accent);
+    InspectorField(this, fAutoR, "Cycle visible lane");
 
-    DrawButton(this, fOutR,
-               t->output == kInvalidTrackId ? "Out: Mst" : "Out: Bus",
-               t->output != kInvalidTrackId, accent);
-
-    // Mute group: muting any member mutes the whole group. The model has
-    // carried this since before the inspector existed, reachable only from the
-    // timeline's context menu.
-    char gb[24];
-    if (t->muteGroup > 0) std::snprintf(gb, sizeof(gb), "Group %d", t->muteGroup);
-    else                  std::snprintf(gb, sizeof(gb), "Group: \xE2\x80\x94");
-    DrawButton(this, fGroupR, gb, t->muteGroup > 0, accent);
-
-    // Instrument slot (MIDI only), visually distinct from the inserts below it.
-    if (midi && fInstR.IsValid())
-        DrawButton(this, fInstR, "Instrument", true, ColMidiAccent());
-
-    // --- Insert slots ------------------------------------------------------
     const size_t nfx = t->fx.size();
     for (int i = 0; i < fFxRows; i++) {
         const BRect r = FxRowRect(i);
-        if (!r.IsValid()) continue;
-
-        // The last row is the overflow notice when the chain is longer than the
-        // strip can show, and the "add" row otherwise.
+        if (!r.IsValid() || !r.Intersects(fSignalViewport)) continue;
         const bool overflow = nfx >= kMaxFxRows && i == (int)kMaxFxRows - 1;
-        const bool empty    = !overflow && (size_t)i >= nfx;
-
-        SetHighColor(ColHeaderHi());
-        FillRect(r);
-        SetHighColor(ColGrid());
-        StrokeRect(r);
-
+        const bool empty = !overflow && (size_t)i >= nfx;
+        SetHighColor(ColHeaderHi()); FillRect(r);
+        SetHighColor(ColGrid()); StrokeRect(r);
+        BRect text = r.InsetByCopy(Themed(6.0f), 0.0f);
         if (overflow) {
-            char ob[32];
-            std::snprintf(ob, sizeof(ob), "+%zu more...",
+            char ob[40];
+            std::snprintf(ob, sizeof(ob), "+%zu more / open chain",
                           nfx - (kMaxFxRows - 1));
-            SetHighColor(ColTextDim());
-            DrawString(ob, BPoint(r.left + 6, r.bottom - 5));
-            continue;
-        }
-        if (empty) {
-            SetHighColor(ColTextDim());
-            DrawString("+ Add Effect", BPoint(r.left + 6, r.bottom - 5));
-            continue;
-        }
-
-        const EffectDesc& d = t->fx[(size_t)i];
-        // A bypassed insert keeps its slot but reads as inactive.
-        SetHighColor(d.bypassed ? ColTextDim() : ColText());
-        BString nm(EffectDisplayName(d).c_str());
-        if (!InsertAvailable(d))
-            nm << "  (missing)";
-        TruncateString(&nm, B_TRUNCATE_END, r.Width() - kFxDotW - 12.0f);
-        DrawString(nm.String(), BPoint(r.left + 6, r.bottom - 5));
-
-        // Bypass dot: filled in the track accent when the insert is live,
-        // hollow when bypassed.
-        BRect dot(r.right - kFxDotW - 2, r.top + 3,
-                  r.right - 4, r.top + 3 + (kFxDotW - 6));
-        if (d.bypassed) {
-            SetHighColor(ColTextDim());
-            StrokeEllipse(dot);
+            InspectorText(this, text, ob, ColTextDim());
+        } else if (empty) {
+            InspectorText(this, text, "+ Add effect", ColTextDim());
         } else {
-            SetHighColor(accent);
-            FillEllipse(dot);
+            const EffectDesc& d = t->fx[(size_t)i];
+            std::string name = EffectDisplayName(d);
+            if (!InsertAvailable(d)) name += " (missing)";
+            text.right = r.right - Themed(kFxDotW + 4.0f);
+            InspectorText(this, text, name.c_str(),
+                          d.bypassed ? ColTextDim() : ColText());
+            BRect dot(r.right - Themed(kFxDotW - 1.0f), r.top + Themed(6.0f),
+                      r.right - Themed(5.0f), r.bottom - Themed(6.0f));
+            SetHighColor(d.bypassed ? ColTextDim() : accent);
+            if (d.bypassed) StrokeEllipse(dot);
+            else FillEllipse(dot);
         }
     }
-
-    // Drop indicator: the row the dragged insert will OCCUPY, framed in the
-    // track accent.
-    //
-    // Deliberately a row highlight and not an insertion line between rows. The
-    // drop target is computed as "the row under the pointer" and clamped to the
-    // real inserts, so it names a slot, not a gap -- drag an insert onto row 3
-    // and it takes row 3, pushing the previous occupant aside. A line drawn
-    // above the row would promise "insert BEFORE this one", which is a different
-    // result whenever the drag moves downward, and the code would be right while
-    // the drawing lied.
     if (fDrag == Drag::FxSlot && fDragFxTo >= 0 && fDragFxTo < fFxRows) {
         const BRect r = FxRowRect(fDragFxTo);
         if (r.IsValid()) {
             SetHighColor(accent);
             StrokeRect(r);
-            StrokeRect(r.InsetByCopy(1.0f, 1.0f));   // 2 px: reads as a target
+            StrokeRect(r.InsetByCopy(Themed(1.0f), Themed(1.0f)));
         }
     }
+    PopState();
 
-    DrawButton(this, fAutoR, "Automation", false);
-
-    // Pan knob (value ring in the track accent). Label centered above it.
-    SetHighColor(ColTextDim());
-    const float pw = StringWidth("Pan");
-    DrawString("Pan", BPoint((fPanR.left + fPanR.right) * 0.5f - pw * 0.5f,
-                             fPanR.top - 7));
-    DrawKnob(this, fPanR, t->pan, accent);
-
-    // Channel fader + VU meter (peak-fed) side by side. The meter is the
-    // shared dB-scaled bar since M3.3 (same maths, same thresholds as the
-    // master meter), one bar per channel with a hold tick and a clip lamp
-    // (package 52).
-    DrawFader(this, fFaderR, GainToFrac(t->gain), kUnityFrac);
-    DrawMeterBar(this, fMeterLR, fPeakL, false, -1.0f, fHoldL.Frac());
-    DrawMeterBar(this, fMeterRR, fPeakR, false, -1.0f, fHoldR.Frac());
+    // The channel block remains visible independently of signal-rack scroll.
+    SetHighColor(ColChrome()); FillRect(fChannelR);
+    SetHighColor(ColGrid());
+    StrokeLine(fChannelR.LeftTop(), fChannelR.RightTop());
+    const bool compact = b.Height() < Themed(340.0f);
+    char pan[24];
+    const float p = std::max(-1.0f, std::min(t->pan, 1.0f));
+    if (std::fabs(p) < 0.005f) std::snprintf(pan, sizeof(pan), "Center");
+    else std::snprintf(pan, sizeof(pan), "%s %.0f%%",
+                       p < 0.0f ? "L" : "R", std::fabs(p) * 100.0f);
+    DrawKnob(this, fPanR, p, accent);
+    if (compact) {
+        SetFont(&small);
+        InspectorText(this, BRect(pad, fChannelR.top, fPanR.right + Themed(7.0f),
+                                  fPanR.top), "Pan", ColTextDim(), true);
+        InspectorText(this, BRect(pad, fPanR.bottom + Themed(3.0f),
+                                  fPanR.right + Themed(7.0f), fPanR.bottom + Themed(21.0f)),
+                      pan, ColText(), true);
+    } else {
+        InspectorText(this, BRect(fPanR.right + Themed(16.0f), fPanR.top,
+                                  b.right - pad, fPanR.top + Themed(18.0f)),
+                      "Pan", ColTextDim());
+        SetFont(&bold);
+        InspectorText(this, BRect(fPanR.right + Themed(16.0f),
+                                  fPanR.top + Themed(18.0f), b.right - pad, fPanR.bottom),
+                      pan, ColText());
+    }
+    SetFont(&font);
+    if (fFaderR.IsValid())
+        DrawFader(this, fFaderR, GainToFaderFrac(t->gain), FaderUnityFrac());
+    if (fMeterLR.IsValid()) DrawMeterBar(this, fMeterLR, fPeakL, false, -1.0f, fHoldL.Frac());
+    if (fMeterRR.IsValid()) DrawMeterBar(this, fMeterRR, fPeakR, false, -1.0f, fHoldR.Frac());
     DrawClipLamp(this, fLampR, fClipL.Clipped() || fClipR.Clipped());
-
-    char db[16];
-    const float d = GainToDb(t->gain);
-    if (d <= -80.0f) std::snprintf(db, sizeof(db), "-inf");
-    else             std::snprintf(db, sizeof(db), "%+.1f dB", d);
-    // In the gap between the fader and the record row, centred under the
-    // fader + meter pair -- not at the bottom edge, which is the mute row.
-    SetHighColor(ColText());
-    const float tw = StringWidth(db);
-    const float cx = (fFaderR.left + fMeterR.right) * 0.5f;
-    DrawString(db, BPoint(cx - tw * 0.5f, fArmR.top - 6.0f));
+    char db[24];
+    if (!(t->gain > 0.0f)) std::snprintf(db, sizeof(db), "-inf dB");
+    else std::snprintf(db, sizeof(db), "%+.1f dB", 20.0f * std::log10(t->gain));
+    InspectorText(this, fGainValueR, db, ColText(), true);
+    InspectorField(this, fArmR, "Record", t->armed, ColRec());
+    InspectorField(this, fMonR, "Monitor", t->inputMonitor, ColMon());
+    InspectorField(this, fMuteR, "Mute", t->muted, ColMute());
+    InspectorField(this, fSoloR, "Solo", t->soloed, ColSolo());
 }
 
 void InspectorView::MouseDown(BPoint where) {
+    Layout();
     Track* t = CurrentTrackMut();
     if (!t) return;
     const TrackId id = t->id;
@@ -380,15 +504,15 @@ void InspectorView::MouseDown(BPoint where) {
         if (BWindow* w = Window()) w->PostMessage(kMsgMonitorRefresh);
         return;
     }
-    if (fInputR.Contains(where)) {
+    if (SignalHit(fInputR, where)) {
         PickInput(id, ConvertToScreen(where));
         return;
     }
-    if (fOutR.Contains(where)) {
+    if (SignalHit(fOutR, where)) {
         PickOutput(id, ConvertToScreen(where));
         return;
     }
-    if (fGroupR.Contains(where)) {
+    if (SignalHit(fGroupR, where)) {
         BPopUpMenu* menu = new BPopUpMenu("group", false, false);
         BMenuItem* none = new ThemedMenuItem("None", NULL);
         none->SetMarked(t->muteGroup == 0);
@@ -412,7 +536,7 @@ void InspectorView::MouseDown(BPoint where) {
         }
         return;
     }
-    if (fSendsR.Contains(where)) {
+    if (SignalHit(fSendsR, where)) {
         // Through the main window, which owns the single instance of this
         // editor (package 52): opening one here directly would put a second
         // window on the same track, and each commits its whole send list.
@@ -422,7 +546,7 @@ void InspectorView::MouseDown(BPoint where) {
         return;
     }
     // --- Insert slots ------------------------------------------------------
-    if (fFxSlotsR.Contains(where)) {
+    if (SignalHit(fFxSlotsR, where)) {
         const size_t nfx = t->fx.size();
         for (int i = 0; i < fFxRows; i++) {
             const BRect r = FxRowRect(i);
@@ -452,7 +576,7 @@ void InspectorView::MouseDown(BPoint where) {
             // The bypass dot is a discrete toggle, so it gets its own command
             // rather than a whole-chain replace: the Edit menu then reads
             // "Bypass Effect" instead of "Edit Effects".
-            if (where.x >= r.right - kFxDotW - 4) {
+            if (where.x >= r.right - Themed(kFxDotW + 4.0f)) {
                 fStack->Execute(std::make_unique<SetFxBypassCommand>(
                                     id, i, !t->fx[(size_t)i].bypassed),
                                 *fProject);
@@ -471,14 +595,14 @@ void InspectorView::MouseDown(BPoint where) {
         }
         return;
     }
-    if (t->type == TrackType::Midi && fInstR.Contains(where)) {
+    if (t->type == TrackType::Midi && SignalHit(fInstR, where)) {
         // Same single-instance rule as the sends button above.
         BMessage m(kMsgMixInst);
         m.AddInt64("track", (int64)id);
         if (BWindow* w = Window()) w->PostMessage(&m);
         return;
     }
-    if (fAutoR.Contains(where)) {   // cycle the timeline's automation lane mode
+    if (SignalHit(fAutoR, where)) {   // cycle the timeline's automation lane mode
         if (BWindow* w = Window()) w->PostMessage(kMsgCycleAuto);
         return;
     }
@@ -492,14 +616,15 @@ void InspectorView::MouseDown(BPoint where) {
     }
 
     // Fader / pan drags (preview by writing the model, commit on mouse-up).
-    if (fFaderR.Contains(where)) {
+    if (fFaderR.IsValid() && fFaderR.InsetByCopy(0.0f, -Themed(6.0f)).Contains(where)) {
         fDrag = Drag::Fader; fDragOrig = t->gain;
+        fDragTrack = id; fDragStartY = where.y;
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
-        MouseMoved(where, 0, nullptr);
         return;
     }
     if (fPanR.Contains(where)) {
         fDrag = Drag::Pan; fDragOrig = t->pan; fDragStartY = where.y;
+        fDragTrack = id;
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
         return;   // no jump: dragging changes it relative to here
     }
@@ -569,6 +694,15 @@ void InspectorView::PickOutput(TrackId id, BPoint screenAt) {
 // The inspector runs on the main window's thread and owns the command stack, so
 // it applies the edit directly -- unlike the aux windows, which must post.
 void InspectorView::MessageReceived(BMessage* msg) {
+    if (msg->what == B_MOUSE_WHEEL_CHANGED) {
+        Layout();
+        float dy = 0.0f;
+        if (msg->FindFloat("be:wheel_delta_y", &dy) == B_OK && dy != 0.0f) {
+            SetSignalScroll(fSignalScroll + dy * Themed(kFxRowH * 2.0f));
+            if (fSignalBar) fSignalBar->SetValue(fSignalScroll);
+        }
+        return;
+    }
     if (msg->what == kMsgPluginChosen) {
         // Resolve the track the BROWSER was opened for, not whatever happens to
         // be selected now. The browser runs its own looper and can sit open
@@ -597,13 +731,16 @@ void InspectorView::MessageReceived(BMessage* msg) {
 
 void InspectorView::MouseMoved(BPoint where, uint32, const BMessage*) {
     if (fDrag == Drag::None) return;
-    Track* t = CurrentTrackMut();
+    Layout();
+    Track* t = fDrag == Drag::FxSlot ? CurrentTrackMut()
+        : fProject ? fProject->FindTrack(fDragTrack) : nullptr;
     if (!t) return;
     if (fDrag == Drag::FxSlot) {
+        if (t->id != fDragFxTrack) return;
         // Which insert position the pointer is over. Clamped to the real
         // inserts, so a drag onto the empty/overflow row lands at the end.
         const int nfx = (int)t->fx.size();
-        int to = (int)((where.y - fFxSlotsR.top) / kFxRowH);
+        int to = (int)((where.y - fFxSlotsR.top) / Themed(kFxRowH));
         if (to < 0) to = 0;
         if (to > nfx - 1) to = nfx - 1;
         if (to != fDragFxTo) { fDragFxTo = to; Invalidate(); }
@@ -611,11 +748,17 @@ void InspectorView::MouseMoved(BPoint where, uint32, const BMessage*) {
     }
     if (fDrag == Drag::Fader) {
         if (fFaderR.Height() <= 0) return;   // avoid div-by-zero -> NaN gain
-        float frac = (fFaderR.bottom - where.y) / fFaderR.Height();
-        t->gain = FracToGain(frac);
+        const float fine = (modifiers() & B_SHIFT_KEY) ? 0.1f : 1.0f;
+        const float delta = (fDragStartY - where.y) / fFaderR.Height() * fine;
+        // Preserve the exact model value on a stationary pointer event: a
+        // gain -> dB -> gain round trip can otherwise manufacture a tiny edit
+        // and a spurious undo entry for a click that did not move.
+        t->gain = delta == 0.0f ? fDragOrig
+            : FaderFracToGain(GainToFaderFrac(fDragOrig) + delta);
     } else if (fDrag == Drag::Pan) {
         // Vertical drag (up = right), relative to the grab point.
-        float pan = fDragOrig + (fDragStartY - where.y) / 100.0f;
+        const float fine = (modifiers() & B_SHIFT_KEY) ? 0.1f : 1.0f;
+        float pan = fDragOrig + (fDragStartY - where.y) / Themed(100.0f) * fine;
         if (pan < -1) pan = -1; if (pan > 1) pan = 1;
         t->pan = pan;
     }
@@ -624,9 +767,11 @@ void InspectorView::MouseMoved(BPoint where, uint32, const BMessage*) {
 
 void InspectorView::MouseUp(BPoint) {
     if (fDrag == Drag::None) return;
-    Track* t = CurrentTrackMut();
     const Drag mode = fDrag;
+    Track* t = mode == Drag::FxSlot ? CurrentTrackMut()
+        : fProject ? fProject->FindTrack(fDragTrack) : nullptr;
     fDrag = Drag::None;
+    fDragTrack = kInvalidTrackId;
     if (!t) return;
     if (mode == Drag::FxSlot) {
         const int from = fDragFxFrom, to = fDragFxTo;

@@ -66,6 +66,19 @@ static bool IsAudioPath(const char* p) {
 
 void SampleBrowserView::ApplyTheme() {
     ThemedGroupView::ApplyTheme();   // the panel colour
+    GroupLayout()->SetInsets(Themed(8), Themed(8), Themed(8), Themed(8));
+    GroupLayout()->SetSpacing(Themed(6));
+    if (fFilter) {
+        fFilter->SetDivider(Themed(36));
+        fFilter->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Themed(26)));
+    }
+    if (fSearch) fSearch->SetExplicitMaxSize(BSize(Themed(90), Themed(26)));
+    if (fBpm) {
+        fBpm->SetDivider(Themed(34));
+        fBpm->SetExplicitMaxSize(BSize(Themed(150), Themed(26)));
+    }
+    if (fTag) fTag->SetExplicitMaxSize(BSize(Themed(110), Themed(26)));
+    if (fList) { BFont font = ThemeFont(); fList->SetFont(&font); }
     ApplyWellColors(fList);
     ApplyWellColors(fScroll);
 }
@@ -84,7 +97,7 @@ SampleBrowserView::SampleBrowserView(BMessenger target)
     fSearch = new DawButton("search", "Search", new BMessage(MSG_SEARCH));
     fSearch->SetExplicitMaxSize(BSize(Themed(90.0f), Themed(24.0f)));
     {
-        BGroupView* row = new BGroupView(B_HORIZONTAL, 6.0f);
+        BGroupView* row = new ThemedGroupView("sample-row", B_HORIZONTAL, Themed(6));
         row->GroupLayout()->AddView(fFilter, 1.0f);
         row->GroupLayout()->AddView(fSearch, 0.0f);
         g->AddView(row);
@@ -103,7 +116,7 @@ SampleBrowserView::SampleBrowserView(BMessenger target)
     fTag = new DawButton("tag", "Tag BPM", new BMessage(MSG_TAGBPM));
     fTag->SetExplicitMaxSize(BSize(Themed(110.0f), Themed(24.0f)));
     {
-        BGroupView* row = new BGroupView(B_HORIZONTAL, 6.0f);
+        BGroupView* row = new ThemedGroupView("sample-row", B_HORIZONTAL, Themed(6));
         row->GroupLayout()->AddView(fBpm, 0.0f);
         row->GroupLayout()->AddView(fTag, 0.0f);
         row->GroupLayout()->AddItem(BSpaceLayoutItem::CreateGlue());
