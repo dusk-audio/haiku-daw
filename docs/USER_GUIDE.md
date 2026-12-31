@@ -127,7 +127,10 @@ pitch-bend and the mod wheel are audible, live and on playback.
 - **Normalize, Reverse, Strip Silence and Freeze** run in the background: the
   progress bar appears with a **Cancel**, the window stays usable while they
   work, and a cancelled job changes nothing.
-- **Undo** is per gesture, everywhere, including mixing moves.
+- **Undo** is per gesture, everywhere, including mixing moves. **Edit ▸ Undo
+  History…** opens the stack as a list — the current state marked, the steps
+  an Undo put aside dimmed below it — and a click on a row walks there in one
+  go.
 
 ## Mixing
 

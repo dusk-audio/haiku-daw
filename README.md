@@ -35,7 +35,9 @@ and unit-tested on any host; only the engine and the UI need Haiku.
 - Tempo and meter map with ramps; the grid, ruler, snap, metronome and piano
   roll all follow it. Markers, a marker lane, loop and punch regions.
 - Undo and redo for every edit: the command stack is the only way the model
-  changes, and each menu entry carries the name of the edit it undoes.
+  changes, and each menu entry carries the name of the edit it undoes. An
+  **undo history** window (Edit ▸ Undo History…) lists the stack and walks to
+  any step in one click.
 
 **Recording**
 - Audio takes at the device's native rate, resampled to the project: count-in,

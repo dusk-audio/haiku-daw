@@ -30,7 +30,8 @@ file existed is in `git log` and `docs/ROADMAP.md`.
   nothing half-written is left where a finished file is expected.
 - Tempo and meter map with ramps; the grid, ruler, snap and metronome follow it.
 - Undo/redo for every edit, with the command stack as the only way the model
-  changes.
+  changes — and an undo-history window (Edit ▸ Undo History…) that lists the
+  stack and walks to any step with a click.
 
 **Recording**
 - Audio takes at the device's native rate, resampled to the project: count-in,
