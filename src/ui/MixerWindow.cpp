@@ -1446,7 +1446,7 @@ void MixerStripsView::MessageReceived(BMessage* msg) {
 MixerWindow::MixerWindow(BRect frame, std::vector<MixerStripInfo> strips,
                          float masterGain, BMessenger apply, int64 projectGeneration)
     : BWindow(frame, "Mixer", B_TITLED_WINDOW,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
       fApply(apply) {
     const BRect screen = BScreen(this).Frame();
     SetSizeLimits(std::min(Themed(280), screen.Width() - Themed(24)), 100000,

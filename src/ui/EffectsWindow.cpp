@@ -1626,7 +1626,7 @@ EffectsWindow::EffectsWindow(BRect frame, std::vector<EffectDesc> chain,
                              std::vector<std::pair<TrackId, std::string>>
                                  keySources)
     : BWindow(frame, "Effects", B_TITLED_WINDOW,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
       fTrack(track), fApply(apply) {
     // Name the window after the insert AND the track it belongs to: there is
     // one effects window now (T2), so the title is what says which chain is in

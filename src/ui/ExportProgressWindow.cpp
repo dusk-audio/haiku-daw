@@ -24,7 +24,7 @@ ExportProgressWindow::ExportProgressWindow(BRect frame, BMessenger main,
     // ends, and Cancel still stops it.
     : BWindow(frame, label ? label : "Working", B_TITLED_WINDOW_LOOK,
               B_NORMAL_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_NOT_CLOSABLE
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_NOT_CLOSABLE
               | B_ASYNCHRONOUS_CONTROLS),
       fMain(main) {
     BView* root = new ThemedView("root", B_WILL_DRAW);

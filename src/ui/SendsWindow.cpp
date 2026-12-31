@@ -36,7 +36,7 @@ SendsWindow::SendsWindow(BRect frame, std::vector<Send> sends,
     // (B_TITLED_WINDOW, B_FLOATING_APP_WINDOW_FEEL, <flags>) and swallow the
     // flags.
     : BWindow(frame, "Sends", B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
       fSends(std::move(sends)), fBuses(std::move(buses)),
       fTrack(track), fTrackName(trackName ? trackName : ""), fApply(apply) {
     UpdateTitle(fTrackName.c_str());

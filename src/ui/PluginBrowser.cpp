@@ -192,7 +192,7 @@ void PluginBrowserView::MessageReceived(BMessage* msg) {
 PluginBrowser::PluginBrowser(BRect frame, TrackId track, BMessenger target,
                              BMessenger main)
     : BWindow(frame, "Add Effect", B_TITLED_WINDOW,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
       fMain(main) {
     fView = new PluginBrowserView(track, target, main);
     BLayoutBuilder::Group<>(this, B_VERTICAL, 0.0f).Add(fView).End();

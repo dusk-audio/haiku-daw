@@ -10278,8 +10278,9 @@ static int32 TestThread(void*) {
     // instance of the app may be running on this machine (the user's own, which
     // rewrites its recovery file on every autosave). The answer is DISCARD --
     // the button that leaves this run's own project alone, which is what the
-    // first test, and every screenshot after it, expects to see.
-    AnswerAlertWhenUp("Recover", 0, 4000000);
+    // first test, and every screenshot after it, expects to see. It is the
+    // SECOND button now: Recover is the alert's default (button 0).
+    AnswerAlertWhenUp("Recover", 1, 4000000);
 
     TestCommercialSharedWidgets();
     TestCommercialInspector();

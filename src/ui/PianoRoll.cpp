@@ -1998,7 +1998,8 @@ PianoRoll::PianoRoll(BRect frame, TrackId track, ClipId clip,
     // more room, and B_NOT_ZOOMABLE made it the one window that could not take
     // it. The title names the region's track -- the dock strip does, so the
     // pop-out must too ("Piano Roll" alone named nothing).
-    : BWindow(frame, "Piano Roll", B_TITLED_WINDOW, B_ASYNCHRONOUS_CONTROLS) {
+    : BWindow(frame, "Piano Roll", B_TITLED_WINDOW,
+              B_ASYNCHRONOUS_CONTROLS | B_NOT_MINIMIZABLE) {
     fMain = apply;
     if (trackName != nullptr && trackName[0] != '\0') {
         BString title("Piano Roll \xE2\x80\x94 ");

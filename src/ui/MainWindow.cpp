@@ -2201,8 +2201,14 @@ void MainWindow::MessageReceived(BMessage* msg) {
             if (fDoc.RecoveryPath(p) && (e.SetTo(p.Path()), e.Exists())) {
                 BAlert* a = new ThemedAlertWindow("Recover",
                     "Unsaved work from a previous session was found. Recover it?",
-                    "Discard", "Recover");
-                if (a->Go() == 1) LoadFrom(p.Path(), /*asRecovery*/ true);
+                    "Recover", "Discard");
+                // Recover is the default (Enter); Discard -- the one choice
+                // that throws the recovered work away -- is the escape
+                // shortcut. The dialog was raised to save this work, and the
+                // question comes at the worst moment for a reflex: just after
+                // a crash (HIG, alerts).
+                a->SetShortcut(1, B_ESCAPE);
+                if (a->Go() == 0) LoadFrom(p.Path(), /*asRecovery*/ true);
                 else              fDoc.RemoveRecoveryFile();
             }
             break;

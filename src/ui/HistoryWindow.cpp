@@ -181,7 +181,7 @@ void HistoryView::Draw(BRect update) {
 HistoryWindow::HistoryWindow(BRect frame, BMessenger apply)
     : BWindow(frame, "Undo History", B_TITLED_WINDOW_LOOK,
               B_FLOATING_APP_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
       fApply(apply) {
     fView = new HistoryView(BRect(0, 0, 300, 240), fApply);
     fView->SetExplicitMinSize(BSize(Themed(220.0f), Themed(120.0f)));

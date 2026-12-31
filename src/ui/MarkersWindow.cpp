@@ -203,7 +203,7 @@ MarkersWindow::MarkersWindow(BRect frame, std::vector<MarkerInfo> markers,
     // existed, was not hidden, and sat behind the main window. Passed
     // correctly here so a locations list actually floats.
     : BWindow(frame, "Markers", B_TITLED_WINDOW_LOOK, B_FLOATING_APP_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
       fApply(apply) {
     fView = new MarkersView(BRect(0, 0, 300, 220), std::move(markers), playhead,
                             fApply);

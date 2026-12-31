@@ -25,7 +25,7 @@ RenameWindow::RenameWindow(BRect frame, TrackId track, const char* current,
               // the flags in `workspace`, losing every one of them (the same
               // trap ExportWindow documents).
               B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS
               | B_CLOSE_ON_ESCAPE),
       fTrack(track), fApply(apply), fWhat(what), fAux(aux),
       fOldName(current ? current : "") {

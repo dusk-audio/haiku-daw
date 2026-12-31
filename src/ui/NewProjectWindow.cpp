@@ -61,7 +61,7 @@ NewProjectWindow::NewProjectWindow(std::vector<TemplateInfo> templates,
               // flags, workspace) overload, where a feel constant in the flags
               // expression is a stray bit and nothing else is where it says.
               B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS
               | B_CLOSE_ON_ESCAPE),
       fTemplates(std::move(templates)), fLookedIn(std::move(lookedIn)),
       fApply(apply) {

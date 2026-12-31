@@ -598,7 +598,7 @@ bool Lv2UiWindow::HasNativeUi(const std::string& pluginUri) {
 
 Lv2UiWindow::Lv2UiWindow(BRect frame, const char* title)
     : BWindow(frame, title, B_TITLED_WINDOW,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS) {}
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS) {}
 
 Lv2UiWindow* Lv2UiWindow::Open(BRect frame, const std::string& pluginUri,
                                const std::string& displayName,

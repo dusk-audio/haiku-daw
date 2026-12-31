@@ -78,7 +78,7 @@ InstrumentWindow::InstrumentWindow(BRect frame, InstrumentDesc inst,
     // flags -- this window was zoomable and horizontally locked instead of
     // not-zoomable.
     : BWindow(frame, "Instrument", B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
       fDesc(std::move(inst)), fTrack(track),
       fTrackName(trackName ? trackName : ""), fApply(apply) {
     UpdateTitle(fTrackName.c_str());

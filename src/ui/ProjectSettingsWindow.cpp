@@ -79,7 +79,7 @@ ProjectSettingsWindow::ProjectSettingsWindow(
     : BWindow(BRect(140, 140, 140 + 460, 140 + 420), "Project Settings",
               // Look, feel and flags as three arguments (see ExportWindow).
               B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS
               | B_CLOSE_ON_ESCAPE),
       fApply(apply) {
     BView* root = new ThemedView("root", B_WILL_DRAW);

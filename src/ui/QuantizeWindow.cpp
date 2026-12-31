@@ -48,7 +48,7 @@ QuantizeWindow::QuantizeWindow(BRect frame, const QuantizeOpts& opts,
     // (window_type, flags, workspace) overload would silently swallow the
     // flags.
     : BWindow(frame, "Quantize", B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
-              B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS
               | B_CLOSE_ON_ESCAPE),
       fApply(apply) {
     // Layout Kit (M1.4): the window sizes itself to its contents.

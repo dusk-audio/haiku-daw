@@ -18,9 +18,11 @@
 #include <Volume.h>
 #include <VolumeRoster.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>   // strcasecmp (the list sorts by name)
 
 namespace daw {
 
@@ -169,9 +171,10 @@ void SampleBrowserView::RunQuery() {
     query.PushOp(B_CONTAINS);
     if (query.Fetch() != B_OK) return;
 
+    struct Hit { std::string line, path, leaf; };
+    std::vector<Hit> hits;
     BEntry entry;
-    int count = 0;
-    while (query.GetNextEntry(&entry) == B_OK && count < 500) {
+    while (query.GetNextEntry(&entry) == B_OK && hits.size() < 500) {
         BPath p;
         if (entry.GetPath(&p) != B_OK) continue;
         if (!IsAudioPath(p.Path())) continue;
@@ -187,9 +190,16 @@ void SampleBrowserView::RunQuery() {
                           leaf, dur, bpm);
         else
             std::snprintf(line, sizeof(line), "%s   [%.1fs]", leaf, dur);
-        fList->AddItem(new DawStringItem(line));
-        fPaths.push_back(p.Path());
-        count++;
+        hits.push_back(Hit{line, p.Path(), leaf});
+    }
+    // A query hands files back in filesystem order; a list this one is read
+    // by name, so it is sorted here (HIG, lists).
+    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+        return strcasecmp(a.leaf.c_str(), b.leaf.c_str()) < 0;
+    });
+    for (const Hit& h : hits) {
+        fList->AddItem(new DawStringItem(h.line.c_str()));
+        fPaths.push_back(h.path);
     }
 }
 
@@ -228,7 +238,7 @@ void SampleBrowserView::MessageReceived(BMessage* msg) {
 
 SampleBrowser::SampleBrowser(BRect frame, BMessenger target)
     : BWindow(frame, "Sample Browser", B_TITLED_WINDOW,
-              B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS) {
+              B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS) {
     fView = new SampleBrowserView(target);
     BLayoutBuilder::Group<>(this, B_VERTICAL, 0.0f).Add(fView).End();
 }

@@ -29,7 +29,7 @@ float LineWidth(const BFont& font, const std::string& line, float tabW) {
 
 ShortcutsWindow::ShortcutsWindow()
     : BWindow(BRect(0, 0, Themed(360.0f), Themed(420.0f)), "Keyboard Shortcuts",
-              B_TITLED_WINDOW, B_ASYNCHRONOUS_CONTROLS | B_NOT_ZOOMABLE) {
+              B_TITLED_WINDOW, B_ASYNCHRONOUS_CONTROLS | B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE) {
     const std::string text = BuildShortcutsText();
     const BFont font = ThemeFont();
     const float tabW = Themed(96.0f);
