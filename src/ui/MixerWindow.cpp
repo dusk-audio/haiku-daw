@@ -2,6 +2,7 @@
 
 #include "UiMetrics.h"
 #include "Widgets.h"
+#include "MidiLearnUi.h"
 #include "widgets/DawTextField.h"   // the inline dB entry (M3.4)
 #include "../model/types.h"         // kTrackTrimMax (the trim knob's ceiling)
 
@@ -544,6 +545,24 @@ void MixerStripsView::DrawStrip(int i, const MixerStripInfo* info, float gain,
     SetHighColor(ColGrid());
     StrokeRect(strip);
 
+    // MIDI learn (spec 63): the strip's fader (track gain, or the master gain
+    // on the last strip) and its pan knob. Looked up by target, from the
+    // bindings MainWindow pushed.
+    MidiBinding gainTarget;
+    gainTarget.target = master ? MidiTarget::MasterGain : MidiTarget::TrackGain;
+    gainTarget.track = master ? kInvalidTrackId
+                              : (TrackId)(info ? info->trackId : 0);
+    MidiBinding panTarget;
+    panTarget.target = MidiTarget::TrackPan;
+    panTarget.track = (TrackId)(info ? info->trackId : 0);
+    const MidiBinding* gainBind = FindMidiBinding(fMidiLearn, gainTarget);
+    const MidiBinding* panBind = info ? FindMidiBinding(fMidiLearn, panTarget)
+                                      : nullptr;
+    const bool gainArmed = fLearnArmed
+        && SameMidiTarget(fLearnTarget, gainTarget);
+    const bool panArmed = info && fLearnArmed
+        && SameMidiTarget(fLearnTarget, panTarget);
+
     // Track identity is calm panel text, with its colour carried by one strip.
     // It does not turn an entire bank of names into a wall of saturated boxes.
     SetHighColor(ColChromeHi());
@@ -551,8 +570,21 @@ void MixerStripsView::DrawStrip(int i, const MixerStripInfo* info, float gain,
     SetHighColor(tc);
     FillRect(BRect(L.name.left, L.name.top, L.name.left + Themed(3), L.name.bottom));
     SetFont(&bold);
-    DrawFitText(this, L.name.InsetByCopy(Themed(4), 0),
-                info ? info->name.c_str() : "Master", ColText());
+    {
+        BRect nameR = L.name.InsetByCopy(Themed(4), 0);
+        if (gainBind || gainArmed) {
+            const float bw = MidiLearnBadgeWidth();
+            const BRect br(L.name.right - bw,
+                           L.name.top + (L.name.Height() - MidiLearnBadgeHeight()) * 0.5f,
+                           L.name.right,
+                           L.name.top + (L.name.Height() + MidiLearnBadgeHeight()) * 0.5f);
+            const std::string label = MidiLearnBadgeText(gainBind, gainArmed);
+            DrawMidiLearnBadge(this, br, label.c_str(), gainArmed);
+            nameR.right -= bw + 2.0f;
+        }
+        DrawFitText(this, nameR,
+                    info ? info->name.c_str() : "Master", ColText());
+    }
     SetFont(&small);
 
     if (info) {
@@ -643,6 +675,15 @@ void MixerStripsView::DrawStrip(int i, const MixerStripInfo* info, float gain,
         else std::snprintf(text, sizeof(text), "%c%d", info->pan < 0 ? 'L' : 'R', pan);
         title = L.panVal; title.bottom = title.top + titleH;
         value = L.panVal; value.top = title.bottom;
+        if (panBind || panArmed) {
+            const float bw = MidiLearnBadgeWidth();
+            const BRect br(L.panVal.right - bw, L.panVal.top,
+                           L.panVal.right, L.panVal.top + MidiLearnBadgeHeight());
+            const std::string plabel = MidiLearnBadgeText(panBind, panArmed);
+            DrawMidiLearnBadge(this, br, plabel.c_str(), panArmed);
+            title.right = br.left - 2.0f;
+            value.right = br.left - 2.0f;
+        }
         DrawFitText(this, title, "Pan", ColTextDim(), true);
         DrawFitText(this, value, text, ColText(), true);
     } else {
@@ -654,6 +695,14 @@ void MixerStripsView::DrawStrip(int i, const MixerStripInfo* info, float gain,
     }
 
     DrawFader(this, L.fader, GainToFaderFrac(gain), FaderUnityFrac());
+    if (gainArmed) {
+        SetHighColor(ColAccent());
+        StrokeRect(L.fader.InsetByCopy(-Themed(2.0f), -Themed(2.0f)));
+    }
+    if (panArmed) {
+        SetHighColor(ColAccent());
+        StrokeRect(L.pan.InsetByCopy(-Themed(2.0f), -Themed(2.0f)));
+    }
     DrawStripMeters(i, peakL, peakR, master);
     // A dedicated level readout is the exact value a double-click edits.
     char db[32];
@@ -929,6 +978,8 @@ void MixerStripsView::ResetSession() {
     fStrips.clear();
     fPeaks.clear();
     fMeter.clear();
+    fLearnArmed = false;
+    fMidiLearn.clear();
     fMasterMeter = MeterState{};
     fMasterGain = 1.0f;
     fMasterL = fMasterR = 0.0f;
@@ -942,6 +993,15 @@ void MixerStripsView::ResetSession() {
     const BCursor cursor(B_CURSOR_ID_SYSTEM_DEFAULT);
     SetViewCursor(&cursor);
     fPointerCursor = B_CURSOR_ID_SYSTEM_DEFAULT;
+    Invalidate();
+}
+
+void MixerStripsView::SetMidiLearnState(bool armed,
+                                        const MidiBinding& armedTarget,
+                                        const std::vector<MidiBinding>& bindings) {
+    fLearnArmed = armed;
+    fLearnTarget = armedTarget;
+    fMidiLearn = bindings;
     Invalidate();
 }
 
@@ -984,6 +1044,39 @@ void MixerStripsView::MouseDown(BPoint where) {
     // double-click test below: a lamp is not a control you type into.
     if (L.lamp.Contains(where)) {
         ClearClipLamps(i);
+        return;
+    }
+
+    // Right-click on the fader or the pan knob (spec 63) opens the MIDI-learn
+    // menu instead of starting a drag or the inline dB entry.
+    int32 buttons = 0;
+    if (msg) msg->FindInt32("buttons", &buttons);
+    if ((buttons & B_SECONDARY_MOUSE_BUTTON)
+        && (L.fader.Contains(where)
+            || (!master && (L.pan.Contains(where) || L.panVal.Contains(where))))) {
+        MidiBinding target;
+        if (L.fader.Contains(where)) {
+            target.target = master ? MidiTarget::MasterGain
+                                   : MidiTarget::TrackGain;
+            target.track = master ? kInvalidTrackId
+                                  : (TrackId)fStrips[(size_t)i].trackId;
+        } else {
+            target.target = MidiTarget::TrackPan;
+            target.track = (TrackId)fStrips[(size_t)i].trackId;
+        }
+        const MidiBinding* bound = FindMidiBinding(fMidiLearn, target);
+        const bool armed = fLearnArmed && SameMidiTarget(fLearnTarget, target);
+        const int pick = ShowMidiLearnMenu(ConvertToScreen(where),
+                                           bound ? bound->cc : -1, armed);
+        if (pick == 0) {
+            BMessage m(kMsgMidiLearnArm);
+            EncodeMidiTarget(m, target);
+            SendIntent(m);
+        } else if (pick == 1) {
+            BMessage m(kMsgMidiLearnForget);
+            EncodeMidiTarget(m, target);
+            SendIntent(m);
+        }
         return;
     }
 
@@ -1334,6 +1427,14 @@ void MixerStripsView::KeyDown(const char* bytes, int32 numBytes) {
 // The wheel pans the rack sideways when it is wider than the view (M1.4), and
 // adjusts the control under the pointer when there is one (package 52).
 void MixerStripsView::MessageReceived(BMessage* msg) {
+    if (msg->what == kMsgMidiLearnState) {
+        bool armed = false;
+        MidiBinding armedTarget;
+        std::vector<MidiBinding> bindings;
+        DecodeMidiLearnState(*msg, &armed, &armedTarget, &bindings);
+        SetMidiLearnState(armed, armedTarget, bindings);
+        return;
+    }
     if (msg->what == kMsgMixPeaks) {
         std::map<uint64, std::pair<float, float>> peaks;
         int64 tid = 0; float pl = 0, pr = 0;
@@ -1496,7 +1597,8 @@ void MixerWindow::MessageReceived(BMessage* msg) {
         SetWorkspaces(B_CURRENT_WORKSPACE);
         return;
     }
-    if (msg->what == kMsgMixPeaks || msg->what == kMsgMixStrips) {
+    if (msg->what == kMsgMixPeaks || msg->what == kMsgMixStrips
+        || msg->what == kMsgMidiLearnState) {
         fView->MessageReceived(msg);
         return;
     }

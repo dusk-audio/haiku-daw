@@ -736,8 +736,9 @@ public:
         // The live keyboard's own drain (one event at a time into the voice
         // pool): its note-on takes a free voice or steals the oldest, its
         // note-off releases the matching one. Called from UpdateLiveVoices
-        // while a live input is attached.
-        void DrainLiveInput(IMidiInput* in, Frame blockStart);
+        // while a live input is attached. Also publishes each CC to the
+        // engine's MIDI-learn snapshot.
+        void DrainLiveInput(Engine& e, IMidiInput* in, Frame blockStart);
 
         // The piano roll's audition clicks (package 51): their own ring, the
         // same voice pool, and a note-on that renders through the bus named by
@@ -1096,6 +1097,24 @@ public:
     // drain, so the RT thread is the sole consumer).
     void SetLiveMidi(IMidiInput* in) { fLiveMidi.store(in); }
 
+    // The live controller snapshot MIDI learn reads (spec 63). The audio
+    // thread writes the latest value + channel of each controller and bumps
+    // the counter on every CC event; the UI pulse reads these atomics, never
+    // the graph. Relaxed loads/stores, no lock and no allocation on the block.
+    // The channel is stored + 1 (0 = that controller has never moved), so the
+    // first move of a controller whose value is 0 is still a change.
+    uint32_t LiveCcCounter() const {
+        return fLiveCcCounter.load(std::memory_order_acquire);
+    }
+    uint8_t LiveCcValue(int cc) const {
+        return (cc >= 0 && cc < 128)
+                   ? fLiveCcValue[cc].load(std::memory_order_relaxed) : 0;
+    }
+    uint8_t LiveCcChannel(int cc) const {
+        return (cc >= 0 && cc < 128)
+                   ? fLiveCcChannel[cc].load(std::memory_order_relaxed) : 0;
+    }
+
     // --- audition (package 51) ---------------------------------------------
     // The piano roll's clicks. An audition note renders through the instrument
     // + fader + FX of ONE track — the region's own — which is what makes an
@@ -1425,6 +1444,19 @@ private:
     std::atomic<bool>  fInputMonitor{false};
     std::atomic<TrackId> fMonTrack{kInvalidTrackId};   // whose meter the input is
     std::atomic<IMidiInput*> fLiveMidi{nullptr};  // live-monitor input
+    // MIDI learn's published snapshot (spec 63): survives graph swaps just as
+    // the device does, written by the RT drain once per CC event. See the
+    // accessors above for the contract.
+    void PublishLiveCc(int cc, uint8_t value, uint8_t channel) {
+        if (cc < 0 || cc >= 128) return;
+        fLiveCcValue[cc].store(value, std::memory_order_relaxed);
+        fLiveCcChannel[cc].store((uint8_t)((channel & 0x0f) + 1),
+                                 std::memory_order_relaxed);
+        fLiveCcCounter.fetch_add(1, std::memory_order_release);
+    }
+    std::atomic<uint8_t>  fLiveCcValue[128];
+    std::atomic<uint8_t>  fLiveCcChannel[128];
+    std::atomic<uint32_t> fLiveCcCounter{0};
     std::atomic<bool>  fMonitorOnly{false};       // idle monitor mode
     // The piano roll's audition (package 51): which track the clicks render
     // through, and the events themselves. The ring is UI-producer / RT-consumer

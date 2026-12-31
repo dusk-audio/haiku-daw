@@ -239,7 +239,7 @@ Never the Media Kit for these — `BMediaFile` and its decoders are forbidden pr
 4. **Final gates:** hardware pass by Marc on 192.168.1.186, then all suites green (host, ASan, VM `build`/`build-off`, `ui_functional_tests`), then tag `v1.0.0` and set the CHANGELOG date.
 
 ## Post-1.0 (explicitly deferred)
-LV2 instrument plugins (MIDI atom input, 0-in/2-out), multicore DSP, folder tracks and VCAs, ripple edit, swipe comping, automation write/touch/latch, project archive and cleanup of unused media, MIDI clock/MTC/Link, control surfaces and MIDI learn, MP3, pitch-shift, a plugin scan cache and blocklist, out-of-process plugin sandboxing.
+LV2 instrument plugins (MIDI atom input, 0-in/2-out), multicore DSP, folder tracks and VCAs, ripple edit, swipe comping, automation write/touch/latch, project archive and cleanup of unused media, MIDI clock/MTC/Link, control surfaces, MP3, pitch-shift, a plugin scan cache and blocklist, out-of-process plugin sandboxing.
 
 *Since 1.0:* the **undo history window** (Edit ▸ Undo History…, `HistoryWindow`)
 landed on `feature/commercial-ui` — the stack's own entries listed oldest-first

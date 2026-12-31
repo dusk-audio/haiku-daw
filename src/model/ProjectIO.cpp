@@ -394,6 +394,29 @@ bool ProjectIO::Save(const Project& p, const std::string& path) {
 
         f << "endtrack\n";
     }
+    // MIDI learn (spec 63): one optional line per binding, written only when
+    // the list is non-empty so a project that learns nothing saves the bytes
+    // it always did. The optional trailing min/max appear only for a limited
+    // range (the format's own forward-compatible extension point).
+    for (const MidiBinding& b : p.midiLearn) {
+        if (!MidiBindingValid(b)) continue;
+        const char* kind = b.target == MidiTarget::TrackGain ? "trackgain"
+                         : b.target == MidiTarget::TrackPan  ? "trackpan"
+                         : b.target == MidiTarget::MasterGain ? "mastergain"
+                                                              : "fx";
+        f << "midilearn " << kind;
+        if (b.target == MidiTarget::MasterGain) {
+            f << " " << b.channel << " " << b.cc;
+        } else if (b.target == MidiTarget::FxParam) {
+            f << " " << b.track << " " << b.fxIndex << " " << b.slot
+              << " " << b.channel << " " << b.cc;
+        } else {
+            f << " " << b.track << " " << b.channel << " " << b.cc;
+        }
+        if (b.HasRange())
+            f << " " << b.minValue << " " << b.maxValue;
+        f << "\n";
+    }
     f << "enddaw\n";      // completeness trailer (see Load: legacy files lack it)
     f.flush();
     const bool ok = f.good();
@@ -474,6 +497,10 @@ bool ProjectIO::Load(Project& out, const std::string& path) {
     std::vector<std::pair<TrackId, float>> trims;
     std::vector<std::pair<TrackId, bool>>  phases;
     std::vector<std::pair<TrackId, int>>   soloGroups;
+    // MIDI learn bindings are collected and validated once every track (and
+    // its fx chain) exists: an index is only out of range relative to the
+    // finished project.
+    std::vector<MidiBinding> parsedLearn;
 
     auto commit = [&]() {
         if (!haveTrack) return;
@@ -882,6 +909,58 @@ bool ProjectIO::Load(Project& out, const std::string& path) {
                 lane.AddPoint((Frame)fr, v);
             }
         }
+        else if (kw == "midilearn") {
+            // Optional and append-only. An out-of-range channel, CC or index
+            // is DROPPED, never clamped into a real binding; an unknown kind
+            // is skipped like any unknown keyword. The optional trailing
+            // min/max are accepted only as a pair.
+            std::string kind;
+            if (!(iss >> kind)) continue;
+            MidiBinding b;
+            long long track = 0;
+            int ch = 0, cc = 0;
+            bool ok = false;
+            if (kind == "trackgain" || kind == "trackpan") {
+                if (iss >> track >> ch >> cc) {
+                    b.target = (kind == "trackgain") ? MidiTarget::TrackGain
+                                                     : MidiTarget::TrackPan;
+                    b.track = (TrackId)track;
+                    b.channel = ch;
+                    b.cc = cc;
+                    ok = true;
+                }
+            } else if (kind == "mastergain") {
+                if (iss >> ch >> cc) {
+                    b.target = MidiTarget::MasterGain;
+                    b.track = kInvalidTrackId;
+                    b.channel = ch;
+                    b.cc = cc;
+                    ok = true;
+                }
+            } else if (kind == "fx") {
+                int fx = -1, slot = -1;
+                if (iss >> track >> fx >> slot >> ch >> cc) {
+                    b.target = MidiTarget::FxParam;
+                    b.track = (TrackId)track;
+                    b.fxIndex = fx;
+                    b.slot = slot;
+                    b.channel = ch;
+                    b.cc = cc;
+                    ok = true;
+                }
+            }
+            if (!ok) continue;   // unknown kind or truncated line
+            if (!MidiLearnValidChannel(b.channel)
+                || !MidiLearnValidCc(b.cc)
+                || (b.target != MidiTarget::MasterGain
+                    && b.track == kInvalidTrackId)
+                || (b.target == MidiTarget::FxParam
+                    && (b.fxIndex < 0 || b.slot < 0)))
+                continue;        // out of range: dropped, never clamped
+            float mn = 0.0f, mx = 0.0f;
+            if (iss >> mn >> mx) { b.minValue = mn; b.maxValue = mx; }
+            parsedLearn.push_back(b);
+        }
         else if (kw == "enddaw") { sawTrailer = true; break; }
         // "endtrack" and unknown keywords: ignored (commit happens on next
         // track / EOF).
@@ -926,6 +1005,12 @@ bool ProjectIO::Load(Project& out, const std::string& path) {
         if (Track* t = p.FindTrack(e.first)) t->phaseInvert = e.second;
     for (const auto& e : soloGroups)
         if (Track* t = p.FindTrack(e.first)) t->soloGroup = e.second;
+    // MIDI learn, now that every track and insert exists. A line naming a
+    // missing track or an insert past the end is dropped (the same policy as
+    // an out-of-range selector); a duplicate target keeps the last line, the
+    // model's own "latest CC wins" rule.
+    for (const MidiBinding& b : parsedLearn)
+        if (ValidMidiLearnTarget(p, b)) UpsertMidiBinding(p.midiLearn, b);
 
     out = std::move(p);   // clean parse -> commit; live session was untouched
     return true;

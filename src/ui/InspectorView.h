@@ -11,6 +11,7 @@
 
 #include "Theme.h"   // ThemeAware (T1)
 #include "../model/Project.h"
+#include "../model/MidiLearn.h"
 #include "../model/Command.h"
 
 #include <View.h>
@@ -30,6 +31,10 @@ public:
     void SetTrack(TrackId id);
     TrackId SelectedTrack() const { return fTrack; }
     void SetMeter(float l, float r);   // peak-fed, with a hold + clip latch per channel
+    // The MIDI-learn control that is waiting for a controller move (spec 63);
+    // the bindings themselves are read from the project, so only the armed
+    // target has to be pushed.
+    void SetMidiLearnArmed(bool armed, const MidiBinding& target);
 
     // The input and output pickers, for the track named (which need not be the
     // selected one): `screenAt` is where the popup opens, in screen coordinates.
@@ -107,6 +112,10 @@ private:
     TrackId fDragTrack = kInvalidTrackId;
     float fDragOrig  = 0.0f;   // gain/pan at drag start (for undo)
     float fDragStartY = 0.0f;  // cursor y at drag start (pan knob = vertical)
+    // MIDI learn: the armed target (highlight) and the context-menu helper.
+    bool        fLearnArmed = false;
+    MidiBinding fLearnTarget;
+    void OpenMidiLearnMenu(const MidiBinding& target, BPoint screenAt);
 };
 
 } // namespace daw

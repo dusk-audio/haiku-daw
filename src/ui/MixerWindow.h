@@ -14,6 +14,7 @@
 
 
 #include "Theme.h"   // ThemeAware (T1)
+#include "../model/MidiLearn.h"
 #include "../dsp/MeterMath.h"   // PeakHold / ClipLatch (the strip meters)
 #include <Messenger.h>
 #include <ScrollBar.h>
@@ -190,6 +191,10 @@ public:
     // gesture. Discard all transient state before pushing the new snapshot;
     // reused track ids must not retain meters or receive the old gesture.
     void ResetSession();
+    // MIDI learn (spec 63): the bindings for the strip badges and the armed
+    // target for the highlight. Pushed by MainWindow.
+    void SetMidiLearnState(bool armed, const MidiBinding& armedTarget,
+                           const std::vector<MidiBinding>& bindings);
     void SetProjectGeneration(int64 generation) { fProjectGeneration = generation; }
     int64 ProjectGeneration() const { return fProjectGeneration; }
 
@@ -341,6 +346,10 @@ private:
     int     fDragFxFrom  = -1;
     int     fDragFxTo    = -1;
     uint64  fDragFxTrack = 0;
+    // MIDI learn (spec 63): pushed bindings + the armed target.
+    bool                     fLearnArmed = false;
+    MidiBinding              fLearnTarget;
+    std::vector<MidiBinding> fMidiLearn;
 };
 
 class MixerWindow : public BWindow {

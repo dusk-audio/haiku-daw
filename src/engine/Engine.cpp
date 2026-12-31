@@ -541,7 +541,7 @@ void Engine::Graph::UpdateLiveVoices(Engine& e, Frame blockStart, size_t frames)
         for (LiveVoice& v : fVoices)
             if (!v.audition) v.active = false;
     } else {
-        DrainLiveInput(in, blockStart);
+        DrainLiveInput(e, in, blockStart);
     }
     // The roll's clicks ride their own ring (package 51), so they are drained
     // whether or not a keyboard is monitoring.
@@ -595,7 +595,7 @@ void Engine::Graph::UpdateLiveVoices(Engine& e, Frame blockStart, size_t frames)
 }
 
 // The live keyboard's drain: one event at a time, straight into the voice pool.
-void Engine::Graph::DrainLiveInput(IMidiInput* in, Frame blockStart) {
+void Engine::Graph::DrainLiveInput(Engine& e, IMidiInput* in, Frame blockStart) {
     // Drain events (RT-safe: stack buffer, lock-free ring). A note-on takes a
     // free voice (or steals the oldest); a note-off starts that voice's release;
     // CC64 defers that release instead, and the wheel/pedal reach the voices
@@ -612,6 +612,9 @@ void Engine::Graph::DrainLiveInput(IMidiInput* in, Frame blockStart) {
             // down instead of only on the next one.
             if (evt.type == MidiEvent::kControlChange) {
                 fLiveCc[evt.data1 & 0x7f] = evt.data2;
+                // Publish for MIDI learn (spec 63). Two relaxed stores and a
+                // release bump -- no lock, no allocation, no UI-owned state.
+                e.PublishLiveCc(evt.data1 & 0x7f, evt.data2, evt.channel);
                 if ((evt.data1 & 0x7f) == 64 && fSustain.SetValue((int)evt.data2))
                     ReleaseSustained(blockStart);   // pedal up: let go of what it held
                 continue;
@@ -1240,6 +1243,11 @@ void Engine::CaptureFxAudio(TrackId track, bool master, int fx,
 Engine::Engine() {
     for (int i = 0; i < kMeterFxMax; i++)
         fMeterGr[i].store(0.0f, std::memory_order_relaxed);
+    for (int i = 0; i < 128; i++) {
+        fLiveCcValue[i].store(0, std::memory_order_relaxed);
+        fLiveCcChannel[i].store(0, std::memory_order_relaxed);
+    }
+    fLiveCcCounter.store(0, std::memory_order_relaxed);
     // A watch slot that has published nothing yet -- which is what
     // WatchedFxParams reports as "0 values, generation untouched" rather
     // than "0 values, generation 0".

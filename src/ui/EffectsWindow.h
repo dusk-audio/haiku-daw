@@ -10,6 +10,7 @@
 
 #include "Theme.h"   // ThemeAware (T1)
 #include "../model/Effect.h"
+#include "../model/MidiLearn.h"
 #include "../model/types.h"
 
 #include <Messenger.h>
@@ -172,7 +173,8 @@ public:
     // contract SendsWindow has for its bus list. Empty offers only "None".
     EffectsView(BRect frame, std::vector<EffectDesc> chain, TrackId track,
                 BMessenger apply, int focusSlot = -1,
-                std::vector<std::pair<TrackId, std::string>> keySources = {});
+                std::vector<std::pair<TrackId, std::string>> keySources = {},
+                bool allowMidiLearn = true);
     ~EffectsView() override;
 
     void Draw(BRect update) override;
@@ -201,7 +203,13 @@ public:
     // NEW track: a retarget changes which source would be a self-key, so the
     // list the window opened with is stale here (see the constructor).
     void Retarget(std::vector<EffectDesc> chain, TrackId track, int focusSlot,
-                  std::vector<std::pair<TrackId, std::string>> keySources = {});
+                  std::vector<std::pair<TrackId, std::string>> keySources = {},
+                  bool allowMidiLearn = true);
+
+    // MIDI learn (spec 63): the bindings MainWindow pushed for the drawing,
+    // and the target that is currently armed.
+    void SetMidiLearnState(bool armed, const MidiBinding& armedTarget,
+                           const std::vector<MidiBinding>& bindings);
 
     // Commit a wheel edit whose debounce timer has not fired yet. The window
     // calls this on close: the engine already heard the change (kMsgFxLive), so
@@ -236,7 +244,9 @@ private:
     // Name of the insert's current key source, for the picker row.
     const char* KeySourceName(TrackId id) const;
     void  PickKeySource(int effect, BPoint where);
-    void  DrawKnob(BRect r, const char* label, float value, float mn, float mx);
+    void  OpenMidiLearnMenu(MidiBinding target, BPoint screenAt);
+    void  DrawKnob(BRect r, const char* label, float value, float mn, float mx,
+                   const char* badge = nullptr, bool armed = false);
     void  DrawEqGraph(BRect r, const EffectDesc& d, int effIdx);
     void  DrawCompCurve(BRect r, const EffectDesc& d, int effIdx);
     int   HitTest(BPoint where, Hit* out) const;
@@ -267,6 +277,13 @@ private:
     BMessenger fApply;
     // Tracks a sidechain picker may offer (see the constructor).
     std::vector<std::pair<TrackId, std::string>> fKeySources;
+    // MIDI learn (spec 63): whether a target here can be learned (false for
+    // the master chain, whose parameters are outside the four targets), the
+    // pushed bindings and the armed target.
+    bool                     fMidiLearnAllowed = true;
+    bool                     fLearnArmed = false;
+    MidiBinding              fLearnTarget;
+    std::vector<MidiBinding> fMidiLearn;
     // Show only this chain index, or -1 for the whole chain. The chain itself is
     // always complete -- see the constructor comment.
     int        fFocus = -1;
@@ -331,7 +348,8 @@ public:
     EffectsWindow(BRect frame, std::vector<EffectDesc> chain, TrackId track,
                   BMessenger apply, int focusSlot = -1,
                   const char* trackName = nullptr,
-                  std::vector<std::pair<TrackId, std::string>> keySources = {});
+                  std::vector<std::pair<TrackId, std::string>> keySources = {},
+                  bool allowMidiLearn = true);
     void MessageReceived(BMessage* msg) override;
     void DispatchMessage(BMessage* msg, BHandler* h) override;  // spacebar -> transport
     bool QuitRequested() override;

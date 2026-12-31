@@ -372,8 +372,8 @@ Stability / durability / audio-safety hardening from a deep audit (details in
   (`32-midi-expression-PR.md`). Live channel controllers are engine-wide, not
   per endpoint.
 - *Remaining:* live-MIDI CC recording (`MidiPort`/`MidiRecorder` capture note
-  on/off only — CC/bend are dropped); a parameter target for other controllers
-  (MIDI learn); MIDI clock/MTC; sysex.
+  on/off only — CC/bend are dropped); MIDI clock/MTC; sysex. (MIDI learn of
+  parameters landed with `66-midi-learn-PR.md`.)
 
 ## Phase I — Plugins (SHIPPED: LV2 hosting landed in packages 02/03/07)
 
@@ -412,7 +412,7 @@ no video/notation/cloud). Beyond the phases, a pro DAW like Ardour also has:
 - **Tempo/time** — a real tempo/meter MAP (multiple changes + ramps), BBT,
   timecode. *(Since 1.0: the map with ramps, BBT and a timecode display.)*
 - **Sync** — MTC / LTC / MMC, JACK transport, Ableton Link, master/slave.
-- **Control surfaces** — Mackie/OSC/generic MIDI-learn.
+- **Control surfaces** — Mackie/OSC (MIDI learn of parameters landed in 1.0).
 - **MIDI depth** — SMF import/export, CC/controller lanes, step entry, program
   change/sysex, MIDI clock. *(Since 1.0: SMF both ways, a CC lane for any
   controller, sustain/bend/mod-wheel. Still out: step entry, program
@@ -463,7 +463,7 @@ All of these have landed, which is what the 1.0 section above records:
 ### Deliberately skipped (for now — low value here or out of scope)
 
 VST hosting (LV2 shipped); timecode/LTC/MTC/MMC & Ableton Link sync; control
-surfaces / OSC / MIDI-learn; VCA masters + full routing matrix (basic
+surfaces / OSC; VCA masters + full routing matrix (basic
 buses/sends in Phase A are enough for now); transient detection / audio
 quantize; video timeline; Lua scripting; surround/VBAP. (PDC beyond Phase I,
 multichannel input and compressed formats were on early versions of this list

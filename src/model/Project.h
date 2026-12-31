@@ -11,6 +11,7 @@
 #include "TempoMap.h"
 #include "Instrument.h"
 #include "Fade.h"
+#include "MidiLearn.h"
 
 #include <string>
 #include <vector>
@@ -329,6 +330,10 @@ public:
     TempoMap      tempoMap;            // variable tempo + meter (authoritative)
     Transport     transport;
     std::vector<Marker> markers;      // named position markers (sorted by frame)
+    // MIDI learn bindings (spec 63). Empty by default and written only when
+    // non-empty, so a project that never learns a controller stays
+    // byte-identical to the format before it.
+    std::vector<MidiBinding> midiLearn;
     // The project's own notes (M3.6): free text the Project Settings window
     // edits, saved with the project. Empty writes no line at all, so a project
     // that never uses it stays byte-identical to the format before it.
@@ -359,6 +364,7 @@ public:
         tempoMap   = TempoMap{};
         transport  = Transport{};
         markers.clear();
+        midiLearn.clear();
         notes.clear();
         fLastTrackId = kInvalidTrackId;
         fLastClipId  = kInvalidClipId;

@@ -10324,6 +10324,7 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_transport_glyphs.h"
 #include "ui_file_filters.h"
 #include "ui_ripple_delete.h"
+#include "ui_midi_learn.h"
 
 static int32 TestThread(void*) {
     // A leftover recovery file makes the window open its "Recover?" alert when
@@ -10424,6 +10425,7 @@ static int32 TestThread(void*) {
     TestKeyMap(win, project, stack);
     TestMetering(win, project, stack);
     TestInputMonitor(win, project, stack);
+    TestMidiLearn(win, project, &stack);
     TestTransportBar(win, project);
     TestTransportGlyphs(win);
     TestRegionJob(win, project);

@@ -31,6 +31,7 @@
 #include "../app/AppSettings.h"
 #include "RenameWindow.h"
 #include "UiMetrics.h"
+#include "MidiLearnUi.h"
 #include "TrackInputs.h"
 #include "widgets/DawButton.h"      // the kit (M1.3)
 #include "widgets/DawSlider.h"
@@ -965,6 +966,11 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // model no longer has (dropped), or -- worse, if the id were ever
             // reused -- for a different track (package 52).
             CloseEditorsForGoneTracks();
+            // A removed track or insert can leave a binding naming something
+            // the model no longer has (a removal path outside a command): drop
+            // it as one undoable edit, then tell the badges what remains.
+            PruneMidiLearnBindings();
+            PushMidiLearnState();
             PushMixerStrips();     // an open mixer's strip state (one encoder)
             // ... and an open markers window, whose list is model data too. A
             // marker edit posts this same message, so one funnel keeps the
@@ -974,6 +980,33 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // been the model edit a roll's snapshot is now too old to commit
             // (package 51).
             RefreshRolls();
+            break;
+        }
+        case kMsgMidiLearnArm: {   // a control asked to learn a controller
+            MidiBinding target;
+            if (!DecodeMidiTarget(*msg, &target)) break;
+            if (!ValidMidiLearnTarget(*fProject, target)) break;
+            fMidiLearn.Arm(target);
+            // Keep the 60 Hz pulse alive while a control is listening, so a
+            // move at standstill is seen on the next tick.
+            UpdatePulse();
+            PushMidiLearnState();
+            break;
+        }
+        case kMsgMidiLearnForget: {   // a control asked to forget its binding
+            MidiBinding target;
+            if (!DecodeMidiTarget(*msg, &target)) break;
+            if (fMidiLearn.Armed() && SameMidiTarget(fMidiLearn.Target(), target)) {
+                fMidiLearn.Cancel();
+                UpdatePulse();
+            }
+            std::vector<MidiBinding> list = fProject->midiLearn;
+            if (RemoveMidiBinding(list, target)
+                && fStack->Execute(std::make_unique<SetMidiLearnCommand>(
+                                       std::move(list)), *fProject)) {
+                UpdateTitle();
+            }
+            PushMidiLearnState();
             break;
         }
         case kMsgCycleAuto:        // inspector Auto button -> cycle timeline mode
@@ -1427,6 +1460,8 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // chain is committed by track id and a loaded file reuses those ids.
             fFxScope = fScope.Current();
             if (fTransportCtl.fEngine) fTransportCtl.fEngine->SetMeterFocus((TrackId)tid);
+            // A freshly opened (or retargeted) panel needs the badges now.
+            PushMidiLearnState();
             break;
         }
         case kMsgFxWinClosed: {
@@ -1446,6 +1481,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // the current strips rather than stacking a second rack.
             if (fMixerMsgr.IsValid()) {
                 if (PushMixerStrips()) {
+                    PushMidiLearnState();
                     BMessage act(kMsgMixerActivate);   // bring it to the front
                     fMixerMsgr.SendMessage(&act);
                     break;
@@ -1466,6 +1502,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // one without rebuilding the payload to compare.
             fMixerLayout = TrackLayoutOf(*fProject);
             mx->Show();   // fits itself to the screen (see MixerWindow::FitToScreen)
+            PushMidiLearnState();
             break;
         }
         case MSG_MARKERS:      // View > Markers (M2.7)
@@ -1886,10 +1923,14 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 (TrackId)tid, master, DecodeFxChain(*msg)), *fProject);
             SyncFxToEngine();
             fTimeline->Invalidate();
+            PruneMidiLearnBindings();
+            PushMidiLearnState();
             break;
         }
         case kMsgFxChanged:      // a channel strip committed a chain edit
             SyncFxToEngine();
+            PruneMidiLearnBindings();
+            PushMidiLearnState();
             break;
         case kMsgReloadEngine:   // clip/fade edit: rebuild so it takes effect live
             fTransportCtl.ReloadActiveEngine();
@@ -2585,6 +2626,9 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // outcome -- failure included -- is picked up here, where the UI may
             // be touched, instead of blocking the window on the load.
             fTransportCtl.PollEngineLoad();
+            // MIDI learn (spec 63): resolve any controller move the engine
+            // published since the last tick into its binding/target command.
+            PollMidiLearn();
             // Waveform envelopes arrive the same way (M4.4): the loader keeps its
             // own copy and hands them over here, under this window's lock — the
             // same lock the timeline draws the map under, so nothing in the
@@ -3035,8 +3079,10 @@ void MainWindow::ShowFxWindow(TrackId track, int focusSlot) {
         EncodeFxChain(retarget, *chain);
         // A window that closed between the check and here answers with an
         // error, and the fall-through opens a fresh one.
-        if (fFxMsgr.SendMessage(&retarget) == B_OK)
+        if (fFxMsgr.SendMessage(&retarget) == B_OK) {
+            PushMidiLearnState();
             return;
+        }
         fFxMsgr = BMessenger();
         fFxTrack = kInvalidTrackId;
     }
@@ -3224,6 +3270,7 @@ void MainWindow::SetDockPage(int page) {
             fDockTitle->SetText("Console");
             fDockPop->SetEnabled(true);
             PushMixerStrips();
+            PushMidiLearnState();
             break;
         default:
             if (fDockRoll != nullptr) {
@@ -3422,7 +3469,7 @@ void MainWindow::UpdatePulse() {
     // leaves the mains't meter showing a level that never comes down.
     const bool decaying = system_time() < fMeterDecayUntil;
     const bool need = fTransportCtl.fPlaying || fRecCtl.fRecMode || fTransportCtl.fMonitoring || watching
-                   || decaying
+                   || decaying || fMidiLearn.Armed()
                    || (fRecCtl.fRecorder && fRecCtl.fRecorder->IsRecording())
                    || !fRender.fExportHandled      // an export's progress + completion
                    || !fRender.RegionJobHandled()  // ... and a region job's (M4.4)
@@ -3922,9 +3969,189 @@ void MainWindow::LoadFrom(const char* path, bool asRecovery) {
     CollectMissingMedia();    // gone media: one dialog, Skip or Locate…
 }
 
-// Point every view at the project that just replaced the old one (Open, New).
-// Anything holding a track or clip id from before is reset rather than left to
-// address whatever reuses that id: the inspector, the docked editor, the arms.
+// --- MIDI learn (spec 63) --------------------------------------------------
+
+// The engine publishes each controller's latest value + channel and bumps a
+// counter on every CC event; this tick resolves what moved since the last one.
+// While a control is armed the first move becomes its binding (and drives it
+// at once); every other move runs the binding's own narrow command, coalesced
+// per controller so one turn of a knob is one undo step.
+void MainWindow::PollMidiLearn() {
+    Engine* e = fTransportCtl.fEngine.get();
+    if (!e) {
+        if (fMidiLearnEngine != nullptr) {
+            fMidiLearnEngine = nullptr;
+            fMidiLearnSnapshot.Reset();
+        }
+        return;
+    }
+    if (e != fMidiLearnEngine) {
+        // A replaced engine starts its counter at 0: seed the tracker afresh
+        // rather than reading the new all-zero snapshot as a burst of changes.
+        fMidiLearnEngine = e;
+        fMidiLearnSnapshot.Reset();
+    }
+    // The armed target can disappear under an undo or a track/insert delete.
+    if (fMidiLearn.Armed() && !ValidMidiLearnTarget(*fProject, fMidiLearn.Target())) {
+        fMidiLearn.Cancel();
+        UpdatePulse();
+        PushMidiLearnState();
+    }
+    uint8_t values[128], channels[128];
+    for (int cc = 0; cc < 128; cc++) {
+        values[cc]   = e->LiveCcValue(cc);
+        channels[cc] = e->LiveCcChannel(cc);
+    }
+    std::vector<CcChange> changes;
+    if (!fMidiLearnSnapshot.Take(e->LiveCcCounter(), values, channels, &changes))
+        return;
+    if (changes.empty()) return;
+    bool learnedAny = false;
+    for (const CcChange& c : changes) {
+        bool learned = false;
+        if (fMidiLearn.Armed()
+            && fMidiLearn.Offer(c.cc, c.channel, c.value)) {
+            const MidiBinding b = fMidiLearn.Target();
+            CommitMidiLearnBinding(b);
+            // The move that binds also drives the control, so the gesture that
+            // taught it already shows the result.
+            ApplyMidiLearnCc(b, c.value);
+            learned = true;
+            learnedAny = true;
+        }
+        if (!learned) {
+            const std::vector<MidiBinding> list = fProject->midiLearn;
+            for (const MidiBinding& b : list)
+                if (MidiBindingMatches(b, c.channel, c.cc))
+                    ApplyMidiLearnCc(b, c.value);
+        }
+    }
+    if (learnedAny) UpdatePulse();   // disarming may drop the last pulse client
+}
+
+// One controller move against one binding: the target's own narrow command,
+// carrying the binding's coalesce key so successive pulses fold into one undo
+// step while any other edit starts a new one.
+bool MainWindow::ApplyMidiLearnCc(const MidiBinding& b, int ccValue) {
+    if (!ValidMidiLearnTarget(*fProject, b)) return false;
+    const uint32_t key = MidiLearnCoalesceKey(b);
+    bool changed = false;
+    switch (b.target) {
+        case MidiTarget::TrackGain: {
+            float lo = 0.0f, hi = 1.0f;
+            MidiLearnGainRange(&lo, &hi);
+            const float v = ApplyCc(b, ccValue, lo, hi);
+            changed = fStack->Execute(std::make_unique<SetTrackGainCommand>(
+                b.track, v, key), *fProject);
+            break;
+        }
+        case MidiTarget::TrackPan: {
+            float lo = -1.0f, hi = 1.0f;
+            MidiLearnPanRange(&lo, &hi);
+            const float v = ApplyCc(b, ccValue, lo, hi);
+            changed = fStack->Execute(std::make_unique<SetTrackPanCommand>(
+                b.track, v, key), *fProject);
+            break;
+        }
+        case MidiTarget::MasterGain: {
+            float lo = 0.0f, hi = 1.0f;
+            MidiLearnGainRange(&lo, &hi);
+            const float v = ApplyCc(b, ccValue, lo, hi);
+            changed = fStack->Execute(std::make_unique<SetMasterGainCommand>(
+                v, key), *fProject);
+            if (changed) SyncMasterControl();
+            break;
+        }
+        case MidiTarget::FxParam: {
+            const Track* t = fProject->FindTrack(b.track);
+            if (!t || b.fxIndex < 0 || b.fxIndex >= (int)t->fx.size())
+                return false;
+            const EffectDesc& d = t->fx[(size_t)b.fxIndex];
+            float lo = 0.0f, hi = 1.0f;
+            if (d.type == EffectType::Plugin || d.type == EffectType::Lv2) {
+                // Plugin parameter metadata lives on the host side; the model
+                // carries the value itself. Unless the binding stores a range,
+                // map the full controller travel onto the normalised span.
+                lo = 0.0f; hi = 1.0f;
+            } else {
+                FxParamRange(d.type, b.slot, &lo, &hi);
+            }
+            const float v = ApplyCc(b, ccValue, lo, hi);
+            std::vector<SetFxParamCommand::SlotValue> vals;
+            vals.push_back({ b.slot, v });
+            changed = fStack->Execute(std::make_unique<SetFxParamCommand>(
+                b.track, false, b.fxIndex, std::move(vals), key), *fProject);
+            if (changed) {
+                if (fTransportCtl.fEngine)
+                    fTransportCtl.fEngine->SetFxParamLive(
+                        b.track, false, b.fxIndex, b.slot, v);
+                PushChainToFxWindow(b.track);
+            }
+            break;
+        }
+    }
+    if (!changed) return false;
+    UpdateTitle();
+    fTimeline->Invalidate();
+    if (fInspector) fInspector->Invalidate();
+    if (b.target == MidiTarget::TrackGain || b.target == MidiTarget::TrackPan
+        || b.target == MidiTarget::MasterGain)
+        PushMixerStrips();   // the strips draw pushed values, not the model's
+    PushMidiLearnState();    // the views redraw the badge with its moved value
+    return true;
+}
+
+// A learned controller: replace the target's binding in the list as one
+// undoable edit (the model's own "latest CC wins for a target" rule).
+void MainWindow::CommitMidiLearnBinding(const MidiBinding& b) {
+    if (!ValidMidiLearnTarget(*fProject, b)) return;
+    std::vector<MidiBinding> list = fProject->midiLearn;
+    if (!UpsertMidiBinding(list, b)) return;
+    if (fStack->Execute(std::make_unique<SetMidiLearnCommand>(
+            std::move(list)), *fProject)) {
+        UpdateTitle();
+        PushMidiLearnState();
+    }
+}
+
+// A binding whose track or insert vanished is dropped as one undoable step,
+// never left to drive whatever later reuses the stale index.
+void MainWindow::PruneMidiLearnBindings() {
+    bool stale = false;
+    for (const MidiBinding& b : fProject->midiLearn)
+        if (!ValidMidiLearnTarget(*fProject, b)) { stale = true; break; }
+    if (!stale) return;
+    const std::vector<MidiBinding> before = fProject->midiLearn;
+    PruneMidiBindings(*fProject);
+    std::vector<MidiBinding> after = std::move(fProject->midiLearn);
+    fProject->midiLearn = before;   // let the command capture the old list
+    if (fStack->Execute(std::make_unique<SetMidiLearnCommand>(
+            std::move(after)), *fProject))
+        UpdateTitle();
+}
+
+// Bindings + the armed control, to every view that draws a badge/highlight.
+void MainWindow::PushMidiLearnState() {
+    const bool armed = fMidiLearn.Armed();
+    const MidiBinding target = fMidiLearn.Target();
+    if (fInspector) fInspector->SetMidiLearnArmed(armed, target);
+    if (fFxMsgr.IsValid()) {
+        BMessage m(kMsgMidiLearnState);
+        EncodeMidiLearnState(m, armed, target, fProject->midiLearn);
+        fFxMsgr.SendMessage(&m);
+    }
+    if (fMixerMsgr.IsValid()) {
+        BMessage m(kMsgMidiLearnState);
+        EncodeMidiLearnState(m, armed, target, fProject->midiLearn);
+        fMixerMsgr.SendMessage(&m);
+    }
+    if (fDockMixer) {
+        BMessage m(kMsgMidiLearnState);
+        EncodeMidiLearnState(m, armed, target, fProject->midiLearn);
+        fDockMixer->MessageReceived(&m);
+    }
+}
+
 // --- the console's strip payload (package 52) ------------------------------
 
 // Send the model's strips to the open mixer, and remember the track layout
@@ -4010,6 +4237,9 @@ void MainWindow::CloseTrackWindows() {
     CloseFxEditors();   // the native editors: their own flush + watch rules
 }
 
+// Point every view at the project that just replaced the old one (Open, New).
+// Anything holding a track or clip id from before is reset rather than left to
+// address whatever reuses that id: the inspector, the docked editor, the arms.
 void MainWindow::ShowReplacedProject(Frame playhead) {
     // Every window addressed by track id goes first: the ids restart at 1 in
     // the project that just loaded, so a strip or a panel left up would edit
@@ -4035,8 +4265,13 @@ void MainWindow::ShowReplacedProject(Frame playhead) {
     fRollClip   = kInvalidClipId;
     fRollSerial = 0;   // a load must not be skipped by a serial comparison
     StopAuditionEngine();   // ... and the clicks' engine, if it was theirs
+    // The armed target and the controller snapshot belonged to the old project.
+    fMidiLearn.Cancel();
+    fMidiLearnSnapshot.Reset();
+    fMidiLearnEngine = nullptr;
     if (fDockMixer) fDockMixer->ResetSession();
     PushMixerStrips();
+    PushMidiLearnState();
     PushSilenceToMixer();
     fTimeline->SetProject(fProject);   // same object, new content
     fTimeline->SetPlayhead(playhead);
@@ -5528,6 +5763,7 @@ void MainWindow::AfterHistoryChange() {
     // ... and the MIDI editor: the undo rewrote the region its snapshot shows
     // (package 51 — this was the stale-list bug).
     RefreshRolls(true);
+    PushMidiLearnState();   // an undo can restore or drop bindings (spec 63)
     PushHistoryList();
 }
 

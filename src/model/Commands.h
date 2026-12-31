@@ -45,6 +45,9 @@ private:
     TrackId fTrack;
     Track   fRemoved;    // saved in Do()
     int     fIndex = -1;
+    // The MIDI-learn bindings the removal takes with it; Undo restores them
+    // so a mistaken delete undoes as one step, bindings included.
+    std::vector<MidiBinding> fOldLearn;
 };
 
 // Rename a track. Stores the previous name for Undo().
@@ -82,33 +85,53 @@ private:
 // Change a track's linear gain. Stores the previous value for Undo().
 class SetTrackGainCommand : public Command {
 public:
-    SetTrackGainCommand(TrackId track, float gain)
-        : fTrack(track), fNewGain(gain) {}
+    // `coalesceKey` is a MIDI-learn binding's key (MidiLearnCoalesceKey): only
+    // two commands carrying the SAME non-zero key fold, so one turn of a
+    // learned knob is one undo step while a fader drag (key 0) keeps its own
+    // one-command-per-gesture behaviour.
+    SetTrackGainCommand(TrackId track, float gain, uint32_t coalesceKey = 0)
+        : fTrack(track), fNewGain(gain), fCoalesceKey(coalesceKey) {}
 
     bool Do(Project& p) override;
     void Undo(Project& p) override;
     std::string Name() const override { return "Set Track Gain"; }
+    bool CoalesceInto(Command* prev) override {
+        auto* p = dynamic_cast<SetTrackGainCommand*>(prev);
+        if (!p || p->fTrack != fTrack) return false;
+        if (fCoalesceKey == 0 || p->fCoalesceKey != fCoalesceKey) return false;
+        p->fNewGain = fNewGain;
+        return true;
+    }
 
 private:
-    TrackId fTrack;
-    float   fNewGain;
-    float   fOldGain = 1.0f;
+    TrackId  fTrack;
+    float    fNewGain;
+    float    fOldGain = 1.0f;
+    uint32_t fCoalesceKey = 0;
 };
 
 // Change a track's pan (-1 left .. +1 right). Stores previous for Undo().
 class SetTrackPanCommand : public Command {
 public:
-    SetTrackPanCommand(TrackId track, float pan)
-        : fTrack(track), fNewPan(pan) {}
+    SetTrackPanCommand(TrackId track, float pan, uint32_t coalesceKey = 0)
+        : fTrack(track), fNewPan(pan), fCoalesceKey(coalesceKey) {}
 
     bool Do(Project& p) override;
     void Undo(Project& p) override;
     std::string Name() const override { return "Set Track Pan"; }
+    bool CoalesceInto(Command* prev) override {
+        auto* p = dynamic_cast<SetTrackPanCommand*>(prev);
+        if (!p || p->fTrack != fTrack) return false;
+        if (fCoalesceKey == 0 || p->fCoalesceKey != fCoalesceKey) return false;
+        p->fNewPan = fNewPan;
+        return true;
+    }
 
 private:
-    TrackId fTrack;
-    float   fNewPan;
-    float   fOldPan = 0.0f;
+    TrackId  fTrack;
+    float    fNewPan;
+    float    fOldPan = 0.0f;
+    uint32_t fCoalesceKey = 0;
 };
 
 // Toggle/set a track's mute. If the track belongs to a mute group (muteGroup>0)
@@ -393,6 +416,7 @@ public:
 private:
     TrackId                 fTrack;
     std::vector<EffectDesc> fOld;
+    std::vector<MidiBinding> fOldLearn;   // bindings for inserts that went away
 };
 
 // Remove a clip from a track. Stores the removed clip for Undo().
@@ -796,6 +820,7 @@ private:
     std::vector<EffectDesc> fSFreezeFx;
     float                   fSFreezeGain = 1.0f, fSFreezePan = 0.0f;
     TrackType               fSFreezeType = TrackType::Audio;
+    std::vector<MidiBinding> fOldLearn;    // restored on Undo
 };
 
 // The project tempo, set from the transport bar's field. Do mirrors what that
@@ -821,7 +846,8 @@ private:
 // undo step, exactly like a send-level drag (SetSendsCommand).
 class SetMasterGainCommand : public Command {
 public:
-    explicit SetMasterGainCommand(float gain) : fGain(gain) {}
+    explicit SetMasterGainCommand(float gain, uint32_t coalesceKey = 0)
+        : fGain(gain), fCoalesceKey(coalesceKey) {}
 
     bool Do(Project& p) override;
     void Undo(Project& p) override;
@@ -829,14 +855,21 @@ public:
     bool CoalesceInto(Command* prev) override {
         auto* p = dynamic_cast<SetMasterGainCommand*>(prev);
         if (!p) return false;
+        // A learned controller folds only into its own pulses; a fader drag
+        // (both keys 0) keeps coalescing as it always has.
+        if (fCoalesceKey != 0 || p->fCoalesceKey != 0) {
+            if (fCoalesceKey == 0 || p->fCoalesceKey != fCoalesceKey)
+                return false;
+        }
         p->fGain = fGain;   // absorb the latest position of the drag
         return true;
     }
 
 private:
-    float fGain;
-    float fOld      = 1.0f;
-    bool  fCaptured = false;
+    float    fGain;
+    float    fOld      = 1.0f;
+    bool     fCaptured = false;
+    uint32_t fCoalesceKey = 0;
 };
 
 // Solo-safe: project state (it serializes) that used to be written directly
@@ -937,6 +970,7 @@ private:
     TrackId                 fTrack;
     bool                    fMaster;
     std::vector<EffectDesc> fNew, fOld;
+    std::vector<MidiBinding> fOldLearn;   // restored on Undo (track chains)
 };
 
 // Toggle one insert's bypass on a track chain. SetFxCommand already carries
@@ -982,18 +1016,46 @@ public:
     };
 
     SetFxParamCommand(TrackId track, bool master, int fxIndex,
-                      std::vector<SlotValue> values)
+                      std::vector<SlotValue> values, uint32_t coalesceKey = 0)
         : fTrack(track), fMaster(master), fIndex(fxIndex),
-          fNew(std::move(values)) {}
+          fNew(std::move(values)), fCoalesceKey(coalesceKey) {}
     bool Do(Project& p) override;
     void Undo(Project& p) override;
     std::string Name() const override { return "Edit Effect Parameter"; }
+    bool CoalesceInto(Command* prev) override {
+        auto* p = dynamic_cast<SetFxParamCommand*>(prev);
+        if (!p || p->fTrack != fTrack || p->fMaster != fMaster
+            || p->fIndex != fIndex)
+            return false;
+        if (fCoalesceKey == 0 || p->fCoalesceKey != fCoalesceKey) return false;
+        // One key names one target (track + insert + slot + channel + CC), so
+        // the slot set is the same; refuse rather than lose a slot's old value.
+        if (p->fNew.size() != fNew.size()) return false;
+        for (size_t i = 0; i < fNew.size(); i++)
+            if (p->fNew[i].slot != fNew[i].slot) return false;
+        p->fNew = fNew;   // fOld stays the gesture's original values
+        return true;
+    }
 private:
     TrackId                fTrack;
     bool                   fMaster;
     int                    fIndex;
     std::vector<SlotValue> fNew;
     std::vector<SlotValue> fOld;   // only the slots fNew actually touched
+    uint32_t               fCoalesceKey = 0;
+};
+
+// Replace the project's whole MIDI-learn list. Insert, replace and forget all
+// capture the old list here, so one undo restores the exact previous bindings.
+class SetMidiLearnCommand : public Command {
+public:
+    explicit SetMidiLearnCommand(std::vector<MidiBinding> list)
+        : fNew(std::move(list)) {}
+    bool Do(Project& p) override;
+    void Undo(Project& p) override;
+    std::string Name() const override { return "MIDI Learn"; }
+private:
+    std::vector<MidiBinding> fNew, fOld;
 };
 
 // Set a MIDI track's voice. Coalesces (its editor's native sliders post
