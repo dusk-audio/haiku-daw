@@ -215,7 +215,9 @@ void InspectorView::Layout() {
     const bool midi = t && t->type == TrackType::Midi;
     const float titleH = Themed(18.0f), sectionGap = Themed(9.0f);
     // Measure once to decide whether to reserve the native scroll rail.
-    const float contentH = titleH * (midi ? 6 : 5)
+    // Five sections carry a title with an instrument (four without), and the
+    // Group row below Output shares its gap without one of its own.
+    const float contentH = titleH * (midi ? 5 : 4)
         + row * (midi ? 6 : 5) + Themed(kFxRowH) * fFxRows
         + sectionGap * (midi ? 6 : 5) + gap;
     fSignalRange = std::max(0.0f, contentH - fSignalViewport.Height());
