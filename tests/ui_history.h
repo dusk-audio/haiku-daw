@@ -13,11 +13,14 @@ static void TestUndoHistory(MainWindow* win, Project& project,
     HideOtherWindows(win);
     const size_t tracksBefore = project.Tracks().size();
 
-    // Two real undoable edits on top of whatever the suite has stacked up.
+    // Three real undoable edits (three, so the list has a row BEFORE the two
+    // the test walks back whether or not the stack already held entries).
     if (win->LockWithTimeout(1000000) != B_OK) { CHECK(false); return; }
     stack.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "hist-a"),
                   project);
     stack.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "hist-b"),
+                  project);
+    stack.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "hist-c"),
                   project);
     const size_t depthAfterEdits = stack.UndoDepth();
     win->Unlock();
@@ -55,8 +58,8 @@ static void TestUndoHistory(MainWindow* win, Project& project,
     CHECK(rowsOk == 1);
     Shot("undo-history");
 
-    // Click the row for the state before the two adds: two steps back, in one
-    // gesture (not two Undo presses).
+    // Click the row for the state two steps back: one gesture, not two Undo
+    // presses.
     BPoint at, screen;
     if (history->LockWithTimeout(1000000) == B_OK) {
         const BRect r = view->RowRectForTest((int)depthAfterEdits - 3);
@@ -75,9 +78,9 @@ static void TestUndoHistory(MainWindow* win, Project& project,
     }
     CHECK(WaitFor([&] {
         if (win->LockWithTimeout(1000000) != B_OK) return false;
-        const bool ok = project.Tracks().size() == tracksBefore
+        const bool ok = project.Tracks().size() == tracksBefore + 1
             && stack.UndoDepth() == depthAfterEdits - 2
-            && stack.RedoDepth() >= 2;
+            && stack.RedoDepth() == 2;
         win->Unlock();
         return ok;
     }));
