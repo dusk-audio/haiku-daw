@@ -240,7 +240,13 @@ static void TestLv2AudioAnalysis(MainWindow* win, Project& project,
         spectrum = WaitFor(spectrumVisible, 2000000);
     }
     CHECK(spectrum);
-    CHECK(playing.peakHz >= 350.0 && playing.peakHz <= 550.0);
+    // The analyzer fills over the blocks that follow the first visible
+    // spectrum frame: wait for the A4 (440 Hz) peak instead of reading
+    // whichever frame the toggle happened to expose.
+    CHECK(WaitFor([&] {
+        playing = ReadPixels(editor, container);
+        return playing.valid && playing.peakHz >= 350.0 && playing.peakHz <= 550.0;
+    }, 3000000));
     CHECK(isPlaying());
     std::printf("  plugin pixels stopped/live: IN %d/%d OUT %d/%d FFT %d/%d peak %.1f Hz\n",
                 baseline.input, playing.input, baseline.output, playing.output,
