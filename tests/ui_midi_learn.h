@@ -86,6 +86,17 @@ static void TestMidiLearn(MainWindow* win, Project& project,
             return pred();
         }, 5000000);
     };
+    // The idle monitor the suite leaves behind (armed tracks keep asking for
+    // it) is stopped and re-raised on any monitor refresh, and StopIdleMonitor
+    // detaches the live MIDI pointer and stops the player on the way. So what
+    // this test owns is re-stated on every poll, the way TestInputMonitor
+    // re-attaches its monitor source: monitor-only flag, the fake input, and
+    // the player running on the graph this test loaded.
+    auto attach = [&] {
+        e->SetMonitorOnly(true);
+        e->SetLiveMidi(&midi);
+        if (!e->PlayerRunning()) e->Start();
+    };
 
     const size_t depthBefore = undoDepth();
 
@@ -104,9 +115,10 @@ static void TestMidiLearn(MainWindow* win, Project& project,
     snooze(150000);
 
     // --- the first move binds the controller AND drives the gain ------------
+    attach();
     const uint32_t c0 = e->LiveCcCounter();
     midi.Feed(0, 7, 64);
-    CHECK(WaitFor([&] { return e->LiveCcCounter() > c0; }, 5000000));
+    CHECK(WaitFor([&] { attach(); return e->LiveCcCounter() > c0; }, 5000000));
 
     MidiBinding bound;
     bool haveBinding = false;
@@ -139,9 +151,10 @@ static void TestMidiLearn(MainWindow* win, Project& project,
         MidiLearnGainRange(&lo, &hi);
         expected127 = ApplyCc(bound, 127, lo, hi);
     }
+    attach();
     const uint32_t c1 = e->LiveCcCounter();
     midi.Feed(0, 7, 127);
-    CHECK(WaitFor([&] { return e->LiveCcCounter() > c1; }, 5000000));
+    CHECK(WaitFor([&] { attach(); return e->LiveCcCounter() > c1; }, 5000000));
     float secondGain = 0.0f;
     CHECK(pumpUntil([&] {
         secondGain = gainNow();
