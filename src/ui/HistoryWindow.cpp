@@ -62,6 +62,7 @@ BRect HistoryView::RowRect(int i) const {
 }
 
 int HistoryView::RowAt(BPoint where) const {
+    if (!Bounds().Contains(where)) return -1;   // only what is on the view
     if (where.y < Themed(kHeaderH)) return -1;
     const int i = fScroll
                 + (int)((where.y - Themed(kHeaderH) - Themed(2.0f))
@@ -69,6 +70,16 @@ int HistoryView::RowAt(BPoint where) const {
     if (i < 0 || i >= RowCount()) return -1;
     const float top = RowRectTop(i);
     return (where.y >= top && where.y <= top + Themed(kRowH)) ? i : -1;
+}
+
+void HistoryView::FrameResized(float width, float height) {
+    BView::FrameResized(width, height);
+    // A shorter view can leave the list scrolled past its end, which drew
+    // nothing at all (the loop below starts at fScroll).
+    const int maxScroll = std::max(0, RowCount() - VisibleRows());
+    if (fScroll > maxScroll) fScroll = maxScroll;
+    if (fScroll < 0) fScroll = 0;
+    Invalidate();
 }
 
 void HistoryView::MouseDown(BPoint where) {
@@ -102,18 +113,25 @@ void HistoryView::Draw(BRect update) {
     SetHighColor(ColHeader());
     FillRect(b);
 
-    // Every pane names what it shows, and says how to use it.
+    // Every pane names what it shows, and says how to use it. A list longer
+    // than the window says so HERE, in the header: text along the bottom
+    // would sit on the last row.
+    const int rows = RowCount();
+    char hintText[64];
+    const char* hint = "click a step to go there";
+    if (rows > VisibleRows()) {
+        std::snprintf(hintText, sizeof(hintText),
+                      "%d steps \xE2\x80\x94 wheel to scroll", rows);
+        hint = hintText;
+    }
     SetHighColor(ColTextDim());
     DrawString("History", BPoint(Themed(8.0f), Themed(12.0f)));
     {
-        const char* hint = "click a step to go there";
         const float w = StringWidth(hint);
         DrawString(hint, BPoint(b.right - Themed(8.0f) - w, Themed(12.0f)));
     }
     SetHighColor(ColGrid());
     StrokeLine(BPoint(0, Themed(kHeaderH)), BPoint(b.right, Themed(kHeaderH)));
-
-    const int rows = RowCount();
     if (rows == 0) {
         const char* hint  = "No edits yet";
         const char* hint2 = "Edits you make are listed here";
@@ -155,17 +173,6 @@ void HistoryView::Draw(BRect update) {
         SetHighColor(ColGrid());
         StrokeLine(BPoint(Themed(2.0f), row.bottom),
                    BPoint(b.right - Themed(2.0f), row.bottom));
-    }
-
-    // More rows than room: say so rather than clipping silently.
-    if (rows > VisibleRows()) {
-        char count[48];
-        std::snprintf(count, sizeof(count), "%d steps \xE2\x80\x94 wheel to scroll",
-                      rows);
-        SetHighColor(ColTextDim());
-        const float w = StringWidth(count);
-        DrawString(count, BPoint(b.right - Themed(8.0f) - w,
-                                 b.bottom - Themed(6.0f)));
     }
 }
 

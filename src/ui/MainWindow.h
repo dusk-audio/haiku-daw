@@ -456,6 +456,12 @@ private:
     // history change; a click in it walks the stack to that entry.
     void ShowHistoryWindow();
     void PushHistoryList();
+    // The 60 Hz pulse's cheap check: an edit is executed on the stack from a
+    // dozen places (the timeline's own gestures included), so the pulse is the
+    // one thing that sees every one of them. A signature (depths + the current
+    // serial) makes the check a no-op when nothing moved.
+    void MaybePushHistoryList();
+    uint64_t HistorySignature() const;
     // What every undo/redo/jump does afterwards: the engine, the fx panel,
     // the timeline, the menus, the title, the rolls and the history window.
     void AfterHistoryChange();
@@ -551,6 +557,7 @@ private:
     std::vector<uint64_t>     fMixerLayout;
     BMessenger                fMarkersMsgr;  // open markers window (the list push)
     BMessenger                fHistoryMsgr;  // open undo history window (ditto)
+    uint64_t                  fHistorySig = 0;   // what the window was last sent
     BMessenger                fRollMsgr;     // last-opened piano roll (playhead)
 
     // --- the piano roll's sync + audition (package 51) ---------------------

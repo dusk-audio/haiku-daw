@@ -1285,6 +1285,14 @@ status_t Engine::EnsurePlayer(const Project& project) {
         && fPlayerRequestDevice == fOutputDevice)
         return B_OK;
 
+    // A player that is RUNNING is never swapped: the RT callback is using it,
+    // so nothing that changes what it was opened for (rate, buffer, device)
+    // may take effect under a rolling transport. The change stays pending and
+    // applies at the next stop/start -- where every such setting is documented
+    // to apply anyway (StartPlayback stops the monitor before it gets here).
+    if (fPlayer && fPlayerRunning.load(std::memory_order_acquire))
+        return B_OK;
+
     // Re-create for a different rate/buffer/device (or the first time). The old
     // player is destroyed first: the caller only gets here with the transport
     // stopped (play/monitor start, or a fresh engine).

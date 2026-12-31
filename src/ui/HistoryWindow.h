@@ -40,6 +40,7 @@ public:
 
     void Draw(BRect update) override;
     void MouseDown(BPoint where) override;
+    void FrameResized(float width, float height) override;
     void MessageReceived(BMessage* msg) override;   // wheel scrolls the list
 
     // Replace the list from a push (the main window owns the truth).

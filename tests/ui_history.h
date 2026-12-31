@@ -16,6 +16,7 @@ static void TestUndoHistory(MainWindow* win, Project& project,
     // Three real undoable edits (three, so the list has a row BEFORE the two
     // the test walks back whether or not the stack already held entries).
     if (win->LockWithTimeout(1000000) != B_OK) { CHECK(false); return; }
+    const size_t entriesBefore = stack.UndoDepth();
     stack.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "hist-a"),
                   project);
     stack.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "hist-b"),
@@ -108,11 +109,28 @@ static void TestUndoHistory(MainWindow* win, Project& project,
     }
     CHECK(copies == 1);
 
-    // Put the two edits back (a click on the last redo row would do it; the
-    // test redoes directly so the next test starts from the state it expects).
+    // A NEW edit while the window is open shows up on its own: an edit is
+    // executed on the stack from a dozen places, so the window follows the
+    // stack's signature on the pulse and not the undo/redo paths alone.
     if (win->LockWithTimeout(1000000) != B_OK) { CHECK(false); return; }
-    while (stack.CanRedo() && stack.UndoDepth() < depthAfterEdits)
-        stack.Redo(project);
+    stack.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "hist-d"),
+                  project);
+    const size_t depthAfterNewEdit = stack.UndoDepth();
+    win->Unlock();
+    CHECK(WaitFor([&] {
+        if (history->LockWithTimeout(1000000) != B_OK) return false;
+        const int n = view->RowCount();
+        const bool last = (n > 0 && view->RowText(n - 1) == "Add Track");
+        history->Unlock();
+        return n == (int)depthAfterNewEdit && last;
+    }));
+
+    // Put the history back the way the rest of the suite expects: undo the
+    // edits this test made (the new edit cleared the redo list, so a redo
+    // cannot take them back).
+    if (win->LockWithTimeout(1000000) != B_OK) { CHECK(false); return; }
+    while (stack.CanUndo() && stack.UndoDepth() > entriesBefore)
+        stack.Undo(project);
     win->Unlock();
     win->PostMessage(kMsgUiRefresh);
 

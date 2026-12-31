@@ -2562,6 +2562,10 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // Before any branch: an open native editor is fed on every pulse,
             // including while stopped (see PushFxParams).
             PushFxParams();
+            // The undo history window follows every edit the same way it
+            // follows an undo (cheap: a signature compare when it is open,
+            // nothing at all when it is not).
+            MaybePushHistoryList();
             // The meter decay window (package 52): the transport is stopped but
             // the pulse is still running, so the bars stay at zero and the peak
             // holds FALL instead of freezing at the last playing value. One
@@ -4527,9 +4531,11 @@ void MainWindow::LoadSettings() {
     fPrefsSampleRate      = s.defaultSampleRate;
     fPrefsProjectDir      = s.projectDir;
     fPrefsOutputDevice    = s.outputDevice;
+    // The engine is NOT told here: it opens the device when its player is next
+    // created (a Play, a take, the monitor start), exactly like the buffer
+    // size. Pushing it into a live engine would make the next graph rebuild
+    // swap the BSoundPlayer under a running transport.
     fTransportCtl.fOutputDevice = fPrefsOutputDevice;
-    if (fTransportCtl.fEngine)
-        fTransportCtl.fEngine->SetOutputDevice(fTransportCtl.fOutputDevice);
     // The UI SCALE is APPLIED here, not only read. main.cpp applies the stored
     // scale before the first window exists, so for a fresh launch the two
     // agree — but any other reload (the suite's ReloadSettings, and the
@@ -5212,9 +5218,20 @@ void MainWindow::AfterHistoryChange() {
     PushHistoryList();
 }
 
+// A cheap signature of the stack's position for the history window's poll: the
+// depths and the serial of the state it is at (a coalesced drag renews that
+// serial, an undo/redo moves it).
+uint64_t MainWindow::HistorySignature() const {
+    if (!fStack) return 0;
+    return (uint64_t)fStack->UndoDepth() * 0x9e3779b97f4a7c15ull
+         ^ ((uint64_t)fStack->RedoDepth() << 32)
+         ^ fStack->CurrentSerial();
+}
+
 // The stack's own entries to the history window: the undo side oldest first,
 // the redo side next-to-redo first. Names only — the window knows no model.
 void MainWindow::PushHistoryList() {
+    fHistorySig = HistorySignature();
     if (!fHistoryMsgr.IsValid() || !fStack) return;
     BMessage m(kMsgHistoryList);
     const size_t undo = fStack->UndoDepth(), redo = fStack->RedoDepth();
@@ -5225,6 +5242,12 @@ void MainWindow::PushHistoryList() {
     for (size_t i = 0; i < redo; i++)
         m.AddString("redo", fStack->RedoNameAt(i).c_str());
     fHistoryMsgr.SendMessage(&m);
+}
+
+void MainWindow::MaybePushHistoryList() {
+    if (!fHistoryMsgr.IsValid() || !fStack) return;
+    if (HistorySignature() == fHistorySig) return;
+    PushHistoryList();
 }
 
 // Edit > Undo History: one window, like the markers list (M1.4's rule). Asking
@@ -5579,9 +5602,10 @@ void MainWindow::ApplyPrefs(const PrefsView& v) {
     // with the transport stopped. A name the machine no longer offers falls
     // back to the system default inside the engine (AudioOutputs.h).
     fPrefsOutputDevice = v.outputDevice;
+    // ... and, like the buffer size, it travels to the engine at the next Play
+    // (StartPlayback / StartRecordEngine / the monitor start hand it over), not
+    // here: the running player must never be swapped under the transport.
     fTransportCtl.fOutputDevice = fPrefsOutputDevice;
-    if (fTransportCtl.fEngine)
-        fTransportCtl.fEngine->SetOutputDevice(fTransportCtl.fOutputDevice);
 
     // Input monitoring: live, exactly as the Audio menu's toggle did it --
     // the timeline's "I" lamp, a running take's recorder, and the engine.
