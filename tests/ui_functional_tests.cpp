@@ -10324,6 +10324,7 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_transport_glyphs.h"
 #include "ui_file_filters.h"
 #include "ui_ripple_delete.h"
+#include "ui_archive.h"
 
 static int32 TestThread(void*) {
     // A leftover recovery file makes the window open its "Recover?" alert when
@@ -10381,6 +10382,7 @@ static int32 TestThread(void*) {
         TestWidgetKit(win);
     } else if (focused && std::strcmp(focused, "files") == 0) {
         TestFileMenuFlows(win, project, stack);
+        TestArchiveProject(win, project);
     } else if (focused && std::strcmp(focused, "lv2audio") == 0) {
 #ifdef DAW_HAVE_LV2
         TestLv2EditorWiring(win, project, stack);
@@ -10443,6 +10445,9 @@ static int32 TestThread(void*) {
     TestFileMenuFlows(win, project, stack);
     TestUndoHistory(win, project, stack);
     TestUnsavedChanges(win, project, stack);   // last: it replaces the project
+    // File ▸ Archive Project, with its own fixture: it replaces the session
+    // too, so it runs after the untitled-state flow above.
+    TestArchiveProject(win, project);
     // The mixer and the windows it shares a session with (package 52). Also
     // replaces the project (its item-A check IS a project replacement), which
     // is why it comes after the unsaved-changes flow and before the theme
