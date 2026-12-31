@@ -185,14 +185,18 @@ pitch-bend and the mod wheel are audible, live and on playback.
 
 ## Preferences and Project Settings
 
-**File ▸ Preferences…** is where the session-shaping choices live: buffer size
-(taking effect at the next Play), default sample rate for *new* projects,
-count-in bars, the metronome's sound and level, monitor input, **preview notes
-while editing MIDI** (the piano roll's audition), dark mode, the UI scale
-(applied at once; window sizes settle at the next launch), the folder a first
-Save starts in, and the autosave interval (0 turns it off). Audio
-output still goes to the system default device — the row for it is disabled
-until output-device selection lands.
+**File ▸ Preferences…** is where the session-shaping choices live: the output
+device, buffer size (both taking effect at the next Play), default sample rate
+for *new* projects, count-in bars, the metronome's sound and level, monitor
+input, **preview notes while editing MIDI** (the piano roll's audition), dark
+mode, the UI scale (applied at once; window sizes settle at the next launch),
+the folder a first Save starts in, and the autosave interval (0 turns it off).
+**Output device** lists **System default** — Haiku's Audio Mixer, which every
+application plays through — and the machine's physical outputs; an output the
+mixer is already using has no free connection to give, so it is named "(in use
+by the system mixer)" and cannot be chosen. Pick another output, Apply, and
+the next Play opens it; unplug it and the app falls back to the system
+default.
 
 **File ▸ Project Settings…** edits the project itself: its sample rate (with
 **Resample the media to the new rate**, which writes a converted copy of every

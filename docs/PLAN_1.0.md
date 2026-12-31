@@ -27,8 +27,11 @@
 > the back-buffer it decides is not built;
 > **M1.6** has its artwork and plumbing (`data/icons/`, the rdef blocks, the
 > MIME SetIcon call) but not the HVIF bytes, which need Icon-O-Matic on a Haiku
-> machine; and **M5.3** (output-device selection in Preferences) did not land —
-> the Preferences row is disabled and audio goes to the system default.
+> machine; **M5.3** landed 2026-12-30 (`feature/commercial-ui`): the
+> Preferences Output device row lists the system default plus the machine's
+> physical outputs that have a free connection (`engine/AudioOutputs.h`), and
+> a chosen device applies at the next Play or falls back to the system
+> default.
 >
 > **What the release still needs:** Marc's hardware pass over
 > `docs/RELEASE_CHECKLIST.md`, the `.hpkg` built and installed, and then the tag

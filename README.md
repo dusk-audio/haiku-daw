@@ -104,10 +104,10 @@ and unit-tested on any host; only the engine and the UI need Haiku.
   state — a large time display that cycles bars:beats, min:sec, samples and
   timecode and accepts a typed position, tempo and meter, a DSP-load peak hold
   with an xrun counter, and a status line.
-- A **Preferences** window (buffer size, default sample rate, count-in,
-  metronome sound and level, monitor input, dark mode, UI scale, default
-  project folder, autosave interval) and **Project Settings** (sample rate with
-  an optional resample of the media, tempo, meter, notes).
+- A **Preferences** window (output device, buffer size, default sample rate,
+  count-in, metronome sound and level, monitor input, dark mode, UI scale,
+  default project folder, autosave interval) and **Project Settings** (sample
+  rate with an optional resample of the media, tempo, meter, notes).
 - **File ▸ New** offers templates — Empty, Band and Producer — from `.dawproj`
   files installed with the app.
 - One text `.dawproj` file with media paths relative to it, so a project and
@@ -245,9 +245,13 @@ the version string says 1.0.0 and the changelog heading says unreleased.
   controller moves are engine-wide rather than per input device.
 - **VST is not supported**, by design — LV2 is the plugin format here.
 - **AIFF is read-only**; writing is WAV, FLAC and Ogg Vorbis.
-- **Output device selection is not in this release.** Audio goes to the system
-  default output, and the Preferences row for it is disabled; the plan item for
-  it (`docs/PLAN_1.0.md`, M5.3) did not land.
+- **The output device choice is bounded by Haiku's system mixer.** Every
+  application is mixed through the Audio Mixer, which holds the machine's
+  output device. Preferences ▸ Output device therefore lists **System
+  default** (the mixer) plus the physical outputs that have a free connection
+  — on a machine whose single device the mixer holds, that device is shown as
+  "(in use by the system mixer)" and disabled. A chosen device applies at the
+  next Play and falls back to the system default when it is unplugged.
 - **One capture comes from one audio device.** Track inputs are enumerated and
   assigned per track by name, mono or stereo, but a recording pass reads the
   devices' channels from a single input node; recording two interfaces at once

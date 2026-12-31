@@ -95,12 +95,14 @@ file existed is in `git log` and `docs/ROADMAP.md`.
   time display that cycles bars:beats, min:sec, samples and timecode and takes
   a typed position, tempo/meter, a DSP-load peak hold with an xrun counter, and
   a status line.
-- A Preferences window (buffer size, default sample rate, count-in, metronome
-  sound and level, monitor input, dark mode, UI scale, default project folder,
-  autosave interval) and Project Settings (sample rate with an optional
-  resample of the media, tempo, meter, notes). Output-device selection is not
-  in this release: the Preferences row for it is disabled and audio goes to the
-  system default device.
+- A Preferences window (output device, buffer size, default sample rate,
+  count-in, metronome sound and level, monitor input, dark mode, UI scale,
+  default project folder, autosave interval) and Project Settings (sample rate
+  with an optional resample of the media, tempo, meter, notes). The output
+  device row lists System default (Haiku's Audio Mixer) plus the machine's
+  physical outputs that have a free connection — an output the mixer holds is
+  named "(in use by the system mixer)" and disabled. A chosen device applies at
+  the next Play and falls back to the system default when it is unplugged.
 - File ▸ New opens a template chooser — Empty, Band (eight audio tracks, the
   drums routed to a bus) and Producer (MIDI and audio with a reverb bus) — from
   `.dawproj` templates the package installs.
