@@ -35,6 +35,7 @@
 #include "../src/synth/Synth.h"           // ...rendered, to prove it arrives
 #include "../src/model/Project.h"
 #include "../src/model/ProjectIO.h"   // the Open flow's fixture file
+#include "../src/model/ClipStretch.h"  // ClipPitchLabel / kMaxPitchSemis (package 64)
 #include "../src/model/Command.h"
 #include "../src/model/Commands.h"   // SetFxCommand
 #include "../src/engine/WavSource.h"   // reading a bounce back
@@ -10324,6 +10325,7 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_transport_glyphs.h"
 #include "ui_file_filters.h"
 #include "ui_ripple_delete.h"
+#include "ui_pitch_shift.h"
 
 static int32 TestThread(void*) {
     // A leftover recovery file makes the window open its "Recover?" alert when
@@ -10411,6 +10413,7 @@ static int32 TestThread(void*) {
     TestThemeScale(win, project);
     TestArrangeFeel(win, project);
     TestClipStretch(win, project, &stack);
+    TestClipPitch(win, project, &stack);
     TestArrangeDepth(win, project, &stack);
     TestRippleDelete(win, project, &stack);
     TestArrangeTracks(win, project, &stack);

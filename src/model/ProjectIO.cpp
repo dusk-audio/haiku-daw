@@ -280,15 +280,19 @@ bool ProjectIO::Save(const Project& p, const std::string& path) {
                   << FadeShapeToInt(c.fadeShape) << " " << Quote(c.name) << "\n";
             if (c.muted)
                 f << "clipmute " << c.id << " 1\n";
-            // Time-stretch (M7.2): the clip's ratio and (modeled-only) pitch on
-            // their own optional line, written only when either is non-default
-            // — so a project that never stretches anything saves byte-identically
-            // to a pre-stretch build's file. The ratio reads back with the
-            // stream's 9-digit precision (see the top of Save), which is finer
-            // than a source frame over any real clip length.
-            if (ClipIsStretched(c) || c.pitchSemis != 0)
-                f << "clipstretch " << c.id << " " << c.stretchRatio << " "
-                  << c.pitchSemis << "\n";
+            // Time-stretch (M7.2) and pitch-shift (package 64): the clip's
+            // ratio and pitch on their own optional line, written only when
+            // either is non-default — so a project that never stretches or
+            // transposes anything saves byte-identically to a pre-feature
+            // build's file. Both values go out CLAMPED, the same reading the
+            // loader and the DSP take, so a model built without the command
+            // cannot write a number that comes back different. The ratio reads
+            // back with the stream's 9-digit precision (see the top of Save),
+            // which is finer than a source frame over any real clip length.
+            const int pitch = ClampPitchSemis(c.pitchSemis);
+            if (ClipIsStretched(c) || pitch != 0)
+                f << "clipstretch " << c.id << " " << ClipStretchRatio(c) << " "
+                  << pitch << "\n";
         }
 
         for (const MidiClip& mc : t.midiClips) {
@@ -679,20 +683,21 @@ bool ProjectIO::Load(Project& out, const std::string& path) {
                 }
         }
         else if (kw == "clipstretch" && haveTrack) {
-            // Time-stretch (M7.2): a clip's ratio + pitch, addressed by id like
-            // the other clip-depth lines. Optional — absent in every older
-            // file, where the clip keeps the default (unstretched) — and a
-            // truncated record is skipped rather than applied half-way. The
-            // ratio is clamped into the model's accepted range: a hand-edited
-            // value outside it would otherwise reach the DSP as a stretch it
-            // was never designed for.
+            // Time-stretch (M7.2) + pitch-shift (package 64): a clip's ratio +
+            // pitch, addressed by id like the other clip-depth lines. Optional
+            // — absent in every older file, where the clip keeps the default
+            // (unstretched, 0 semitones) — and a truncated record is skipped
+            // rather than applied half-way. Both values are clamped into the
+            // model's accepted ranges: a hand-edited ratio or a 99-semitone
+            // shift would otherwise reach the DSP as something it was never
+            // designed for.
             int id = -1; double ratio = 1.0; int semis = 0;
             if (!(iss >> id >> ratio)) continue;
             iss >> semis;   // optional (absent in a pitch-less file -> 0)
             for (Clip& c : cur.clips)
                 if (c.id == (ClipId)id) {
                     c.stretchRatio = ClampStretchRatio(ratio);
-                    c.pitchSemis   = semis;
+                    c.pitchSemis   = ClampPitchSemis(semis);
                     break;
                 }
         }

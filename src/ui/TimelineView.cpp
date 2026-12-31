@@ -158,6 +158,68 @@ static BRect NameRect(BRect lane) {
     return BRect(Themed(22), lane.top + Themed(2),
                  HeaderWidth() - HdrMeterW() - Themed(26), lane.top + Themed(20));
 }
+
+// The name strip inside a clip's block: what DrawClip paints and what the
+// in-place rename field covers. One definition, so the drawn strip, the field
+// and the "did the press land outside the field" test cannot disagree.
+static BRect ClipStripOf(const BRect& block) {
+    const float stripH = Themed(18.0f);
+    return BRect(block.left + Themed(1), block.top + Themed(1),
+                 block.right - Themed(1), block.top + stripH);
+}
+// A clip's block, the way DrawClip lays it out.
+static BRect ClipBlockOf(const BRect& lane, float x0, float x1) {
+    return BRect(x0, lane.top + Themed(3), x1, lane.bottom - Themed(3));
+}
+
+// --- the clip pitch field (package 64) -------------------------------------
+//
+// The clip's pitch is edited on the strip itself: a small well showing the
+// semitone shift ("0 st", "+3 st", "-2 st"), right-aligned in the name strip
+// beside the stretch ratio and mute badges. The wheel steps a semitone per
+// notch (Shift: fine), a vertical drag steps with the pointer (up = higher,
+// Shift: fine), and the clip menu offers the same edits for a clip too narrow
+// to hold the field. Its width is fixed so the hit target never depends on the
+// current text; "+12 st" fits.
+static constexpr float kPitchFieldW = 42.0f;   // design px; Themed() at use
+
+TimelineView::ClipBadges TimelineView::ClipBadgeLayout(const BRect& block,
+                                                       const Clip& c) const {
+    ClipBadges b;
+    const float stripH = Themed(18.0f);
+    if (block.Height() <= stripH + Themed(2) || block.Width() <= Themed(10))
+        return b;
+    const BRect strip = ClipStripOf(block);
+    // The row ends left of the top-right fade-out grip (8 design px), so a
+    // press on the field can never steal the fade corner's drag.
+    float right = strip.right - Themed(13.0f);
+    if (c.muted) {
+        const float w = Themed(9.0f);
+        if (right - w > strip.left + Themed(2.0f)) {
+            b.mute = BRect(right - w, strip.top + Themed(2.0f), right,
+                           strip.top + Themed(15.0f));
+            right -= w + Themed(3.0f);
+        }
+    }
+    if (ClipIsStretched(c)) {
+        char label[16];
+        std::snprintf(label, sizeof(label), "\xC3\x97%.2f",
+                      ClipStretchRatio(c));        // UTF-8 multiplication sign
+        const float w = StringWidth(label);
+        if (right - w > strip.left + Themed(2.0f)) {
+            b.stretch = BRect(right - w, strip.top + Themed(1.0f), right,
+                              strip.top + stripH);
+            right -= w + Themed(5.0f);
+        }
+    }
+    // Leave a little of the name readable to the left of the field; a clip
+    // too narrow hides it and edits pitch through the clip menu instead.
+    const float fw = Themed(kPitchFieldW);
+    if (right - fw > strip.left + Themed(18.0f))
+        b.pitch = BRect(right - fw, strip.top + Themed(2.0f), right,
+                        strip.top + Themed(16.0f));
+    return b;
+}
 // The collapsed lane's compact row (M2.6): triangle, swatch, name, M, S. The
 // meter stays on the right edge.
 static BRect FoldRectCompact(BRect lane) {
@@ -351,6 +413,32 @@ void TimelineView::MessageReceived(BMessage* msg) {
         // last hover point (a synthetic wheel from a test moves it first).
         BPoint where = fHoverPos;
         if (!fHoverValid) where = BPoint(Bounds().right, ContentTop());
+        // The clip pitch field (package 64) is a value control under the
+        // pointer: the wheel steps it a semitone per notch (Shift: fine, a
+        // quarter semitone accumulated to a whole one) instead of scrolling.
+        if (fDrag == Drag::None && fHoverValid && (dy != 0.0f || dx != 0.0f)) {
+            TrackId pt = kInvalidTrackId;
+            ClipId  pc = kInvalidClipId;
+            if (ClipPitchAt(where, &pt, &pc)) {
+                const float delta = dy != 0.0f ? dy : dx;
+                if (fPitchWheelClip != pc) {
+                    fPitchWheelClip  = pc;
+                    fPitchWheelAccum = 0.0f;
+                }
+                fPitchWheelAccum += (delta > 0.0f ? 1.0f : -1.0f)
+                                  * ((mods & B_SHIFT_KEY) ? 0.25f : 1.0f);
+                const int step = (int)fPitchWheelAccum;   // truncate toward 0
+                if (step != 0) {
+                    fPitchWheelAccum -= (float)step;
+                    const Track* t = fProject->FindTrack(pt);
+                    const Clip*  c = t ? t->FindClip(pc) : nullptr;
+                    if (c) SetClipPitchAt(pt, pc, ClampPitchSemis(c->pitchSemis) + step);
+                }
+                return;
+            }
+            fPitchWheelClip  = kInvalidClipId;
+            fPitchWheelAccum = 0.0f;
+        }
         if (mods & B_CONTROL_KEY) {
             const float delta = dy != 0.0f ? dy : dx;
             if (delta != 0.0f) {
@@ -796,6 +884,22 @@ TimelineView::Hit TimelineView::HitTest(BPoint where, uint32 mods) const {
         const int i = TopmostClipIndexAt(t.clips, at, hidden);
         if (i >= 0) {
             const Clip& c = t.clips[(size_t)i];
+            // The pitch field (package 64) sits inside the top strip: the SAME
+            // layout DrawClip uses, so the field cannot be drawn somewhere and
+            // clicked somewhere else. It is its own control, checked before the
+            // gain/corner zones; a clip too narrow to hold it has no pitch
+            // zone (the clip menu still edits pitch).
+            float bx0 = FrameToX(c.startFrame);
+            const float bx1 = FrameToX(c.startFrame + c.lengthFrames);
+            if (bx0 < HeaderWidth()) bx0 = HeaderWidth();
+            if (bx1 > bx0) {
+                const ClipBadges b =
+                    ClipBadgeLayout(ClipBlockOf(lane, bx0, bx1), c);
+                if (b.pitch.IsValid() && b.pitch.Contains(where)) {
+                    h.clip = c.id; h.midi = false; h.zone = Zone::Pitch;
+                    return h;
+                }
+            }
             const Zone z = zoneFor(c.startFrame, c.lengthFrames, false, 14.0f,
                                    12.0f, true);
             if (z != Zone::None) { h.clip = c.id; h.midi = false; h.zone = z; return h; }
@@ -844,6 +948,7 @@ TimelineView::Pointer TimelineView::CursorFor(BPoint where, uint32 mods) const {
         case Zone::TrimLeft: case Zone::TrimRight: return Pointer::Trim;
         case Zone::FadeIn:   case Zone::FadeOut:   return Pointer::Fade;
         case Zone::Gain:                            return Pointer::Gain;
+        case Zone::Pitch:                           return Pointer::Gain;
         case Zone::Slip:                            return Pointer::Slip;
         case Zone::Body:
             // The Alt (slip) answer for BOTH Alt bits, the same rule the zone
@@ -1220,6 +1325,12 @@ void TimelineView::UpdateHover(BPoint where, uint32 mods, uint32 transit) {
                         case Zone::FadeIn:    tip = "Fade in"; break;
                         case Zone::FadeOut:   tip = "Fade out"; break;
                         case Zone::Gain:      tip = "Clip gain (drag up/down)"; break;
+                        // Pitch and length are independent edits (package 64):
+                        // say so, or a transposed clip reads as a bug.
+                        case Zone::Pitch:
+                            tip = "Clip pitch (wheel or drag, Shift: fine) "
+                                  "\xE2\x80\x94 pitch and length are independent";
+                            break;
                         case Zone::Slip:      tip = "Slip the audio inside the clip"; break;
                         default:
                             tip = fHover.midi ? "Region: drag to move, "
@@ -1591,6 +1702,11 @@ std::string TimelineView::ClipMenu(BPoint where, bool midi, bool withTake) const
     if (!midi) {
         m->AddItem(new ThemedMenuItem("Rename Clip" B_UTF8_ELLIPSIS, NULL));
         m->AddItem(new ThemedMenuItem("Next Colour", NULL));
+        // Pitch-shift (package 64): the same edits the strip's field makes,
+        // offered here for a clip too narrow to hold the field.
+        m->AddItem(new ThemedMenuItem("Pitch +1 st", NULL));
+        m->AddItem(new ThemedMenuItem("Pitch -1 st", NULL));
+        m->AddItem(new ThemedMenuItem("Reset Pitch", NULL));
     }
     m->AddItem(new ThemedMenuItem(muted ? "Unmute Clip" : "Mute Clip", NULL));
     if (!midi) {
@@ -2108,6 +2224,63 @@ void TimelineView::SetClipFadeShapeAt(TrackId track, ClipId clip, FadeShape shap
                         *fProject)) {
         Invalidate();
         if (BWindow* w = Window()) w->PostMessage(kMsgUiRefresh);
+    }
+}
+
+// --- clip pitch-shift (package 64) -----------------------------------------
+
+BRect TimelineView::ClipPitchFieldRect(TrackId track, ClipId clip) const {
+    if (!fProject) return BRect();
+    const int idx = fProject->IndexOfTrack(track);
+    if (idx < 0) return BRect();
+    const Track& t = fProject->Tracks()[(size_t)idx];
+    const Clip* c = t.FindClip(clip);
+    if (!c || t.type == TrackType::Midi) return BRect();
+    // The same block DrawClip lays out (a clip starting left of the gutter is
+    // clamped there; its right end, where the badges live, never is).
+    float x0 = FrameToX(c->startFrame);
+    const float x1 = FrameToX(c->startFrame + c->lengthFrames);
+    if (x0 < HeaderWidth()) x0 = HeaderWidth();
+    if (x1 <= x0) return BRect();
+    return ClipBadgeLayout(ClipBlockOf(LaneRect(idx), x0, x1), *c).pitch;
+}
+
+bool TimelineView::ClipPitchAt(BPoint where, TrackId* track, ClipId* clip) const {
+    if (!fProject || where.x < HeaderWidth() || where.y < ContentTop())
+        return false;
+    const int idx = TrackIndexAt(where);
+    if (idx < 0 || idx >= (int)fProject->Tracks().size()) return false;
+    const Track& t = fProject->Tracks()[(size_t)idx];
+    if (t.type != TrackType::Audio) return false;
+    auto hidden = [](const Clip& c) { return c.takeGroup > 0 && !c.takeActive; };
+    const int i = TopmostClipIndexAt(t.clips, XToFrame(where.x), hidden);
+    if (i < 0) return false;
+    const Clip& c = t.clips[(size_t)i];
+    const BRect field = ClipPitchFieldRect(t.id, c.id);
+    if (!field.IsValid() || !field.Contains(where)) return false;
+    if (track) *track = t.id;
+    if (clip)  *clip  = c.id;
+    return true;
+}
+
+// The ONE path a pitch edit takes (the field's drag/wheel, the clip menu and
+// the tests all land here): one narrow SetClipPitchCommand, which clamps and
+// touches nothing but the pitch. The engine is told to rebuild because the
+// stream's stretch/pitch stage is constructed at Load.
+void TimelineView::SetClipPitchAt(TrackId track, ClipId clip, int semis) {
+    if (!fProject || !fStack) return;
+    const Track* t = fProject->FindTrack(track);
+    const Clip* c = t ? t->FindClip(clip) : nullptr;
+    if (!c) return;
+    const int v = ClampPitchSemis(semis);
+    if (v == ClampPitchSemis(c->pitchSemis)) return;   // no empty undo step
+    if (fStack->Execute(std::make_unique<SetClipPitchCommand>(track, clip, v),
+                        *fProject)) {
+        Invalidate();
+        if (BWindow* w = Window()) {
+            w->PostMessage(kMsgUiRefresh);
+            w->PostMessage(kMsgReloadEngine);   // the stage is baked into the stream
+        }
     }
 }
 
@@ -2953,6 +3126,11 @@ void TimelineView::MouseDown(BPoint where) {
                 BeginClipRename(t.id, c.id);   // in place, in the name strip
             } else if (pick == "Next Colour") {
                 NextClipColour(t.id, c.id);
+            } else if (pick == "Pitch +1 st" || pick == "Pitch -1 st") {
+                SetClipPitchAt(t.id, c.id, ClampPitchSemis(c.pitchSemis)
+                                            + (pick == "Pitch +1 st" ? 1 : -1));
+            } else if (pick == "Reset Pitch") {
+                SetClipPitchAt(t.id, c.id, 0);
             } else if (pick == "Mute Clip" || pick == "Unmute Clip") {
                 ToggleClipMute(t.id, c.id, /*midi=*/false);
             } else if (pick.rfind("Fade ", 0) == 0) {
@@ -3046,7 +3224,11 @@ void TimelineView::MouseDown(BPoint where) {
         fDragFadeOutOrig = c.fadeOutFrames;
         // The grabbed part, from the one hit-test everything shares.
         const Zone zone = HitTest(where).zone;
-        if (zone == Zone::Gain) {
+        if (zone == Zone::Pitch) {
+            fDrag = Drag::ClipPitch;       // the field: drag up/down = semitones
+            fDragPitchOrig = ClampPitchSemis(c.pitchSemis);
+            fDragGrabY = where.y;
+        } else if (zone == Zone::Gain) {
             fDrag = Drag::ClipGain;        // Ctrl-drag vertical = clip gain
             fDragOrig = c.gain;
         } else if (zone == Zone::Slip) {
@@ -3399,19 +3581,6 @@ void TimelineView::BeginTrackRename(TrackId track) {
     fRenameCaret = (int)fRenameText.size();
     MakeFocus(true);              // the keys are this view's while it is open
     Invalidate();
-}
-
-// The name strip inside a clip's block: what DrawClip paints and what the
-// in-place rename field covers. One definition, so the drawn strip, the field
-// and the "did the press land outside the field" test cannot disagree.
-static BRect ClipStripOf(const BRect& block) {
-    const float stripH = Themed(18.0f);
-    return BRect(block.left + Themed(1), block.top + Themed(1),
-                 block.right - Themed(1), block.top + stripH);
-}
-// A clip's block, the way DrawClip lays it out.
-static BRect ClipBlockOf(const BRect& lane, float x0, float x1) {
-    return BRect(x0, lane.top + Themed(3), x1, lane.bottom - Themed(3));
 }
 
 // The clip whose name field is open: its name strip, in view coordinates. An
@@ -3801,6 +3970,20 @@ void TimelineView::PreviewDrag(BPoint where) {
             if (v < 0) v = 0; if (v > kMaxGain) v = kMaxGain;
             c->gain = v;
         }
+    } else if (fDrag == Drag::ClipPitch) {
+        Clip* c = t->FindClip(fDragClip);
+        if (c) {
+            // Up = higher pitch. Plain: a semitone per 12 design px; Shift:
+            // fine (four times the pointer travel per semitone). The model's
+            // pitch is an integer, so fine is pointer resolution, not a
+            // fraction of a semitone.
+            const BMessage* ev = Window() ? Window()->CurrentMessage() : nullptr;
+            const bool fine = (EventModifiers(ev) & B_SHIFT_KEY) != 0;
+            const float pxPerSemi = Themed(fine ? 48.0f : 12.0f);
+            const int delta = (int)std::lround(
+                (double)(fDragGrabY - where.y) / (double)pxPerSemi);
+            c->pitchSemis = ClampPitchSemis(fDragPitchOrig + delta);
+        }
     } else if (fDrag == Drag::Slip) {
         Clip* c = t->FindClip(fDragClip);
         if (c) {
@@ -4132,6 +4315,16 @@ void TimelineView::MouseUp(BPoint where) {
                 if (v != fDragOrig)
                     cmd = std::make_unique<SetClipGainCommand>(fDragTrack,
                             fDragClip, v);
+            }
+        } else if (fDrag == Drag::ClipPitch) {
+            // Restore the pre-drag value, then commit the WHOLE drag as one
+            // narrow Pitch Shift step (a drag is one clean undo).
+            if (Clip* c = t->FindClip(fDragClip)) {
+                const int v = ClampPitchSemis(c->pitchSemis);
+                c->pitchSemis = fDragPitchOrig;
+                if (v != fDragPitchOrig)
+                    cmd = std::make_unique<SetClipPitchCommand>(
+                            fDragTrack, fDragClip, v);
             }
         } else if ((fDrag == Drag::ClipFadeIn || fDrag == Drag::ClipFadeOut)
                    && fDragIsMidiClip) {
@@ -5383,37 +5576,59 @@ void TimelineView::DrawClip(const Clip& c, BRect lane, rgb_color base,
             // over the arrangement.
             DrawRenameFieldIn(strip);
         } else {
+        // The badge row's one layout (pitch field, stretch ratio, mute): the
+        // name is truncated to what is left of it, so the two cannot overlap.
+        const ClipBadges b = ClipBadgeLayout(block, c);
+        float badgesLeft = strip.right;
+        if (b.mute.IsValid())    badgesLeft = std::min(badgesLeft, b.mute.left);
+        if (b.stretch.IsValid()) badgesLeft = std::min(badgesLeft, b.stretch.left);
+        if (b.pitch.IsValid())   badgesLeft = std::min(badgesLeft, b.pitch.left);
         // Truncated to the strip: a name runs into the next region otherwise.
         BString name(ClipNameOf(c).c_str());
-        const float room = strip.Width() - Themed(14)
-                         - (c.muted ? Themed(14) : 0.0f);
+        const float room = badgesLeft - (strip.left + Themed(12)) - Themed(4);
         if (room > Themed(8)) {
             TruncateString(&name, B_TRUNCATE_END, room);
             SetHighColor(c.muted ? Rgb(190, 194, 200) : Rgb(245, 246, 248));
             DrawString(name.String(), BPoint(strip.left + Themed(12),
                                              strip.top + Themed(13)));
         }
-        // Muted badge on the strip's right corner.
-        if (c.muted && strip.Width() > Themed(30)) {
+        // The pitch field (package 64) doubles as the shift badge: dim at 0,
+        // amber when the clip is transposed, so the reason the waveform no
+        // longer matches its source reads on the clip. A press on it is the
+        // Zone::Pitch drag and the wheel steps it; the field is the one
+        // interactive control in the badge row.
+        if (b.pitch.IsValid()) {
+            const int semis = ClampPitchSemis(c.pitchSemis);
+            const bool hot = (fHoverValid && fHover.clip == c.id
+                              && fHover.zone == Zone::Pitch)
+                             || fDrag == Drag::ClipPitch;
+            SetHighColor(ColLcd());
+            FillRoundRect(b.pitch, Themed(2.0f), Themed(2.0f));
+            SetHighColor(hot ? ColAccent() : ColBtnBorder());
+            StrokeRoundRect(b.pitch, Themed(2.0f), Themed(2.0f));
+            const std::string label = ClipPitchLabel(semis);
+            const float tw = StringWidth(label.c_str());
+            SetHighColor(semis != 0 ? Rgb(255, 226, 150) : ColTextDim());
+            DrawString(label.c_str(),
+                       BPoint((b.pitch.left + b.pitch.right - tw) * 0.5f,
+                              b.pitch.top + Themed(11.0f)));
+        }
+        // Muted badge on the strip's right.
+        if (b.mute.IsValid()) {
             SetHighColor(Rgb(232, 120, 120));
-            DrawString("M", BPoint(strip.right - Themed(11),
-                                   strip.top + Themed(11)));
+            DrawString("M", BPoint(b.mute.left + Themed(1.0f),
+                                   strip.top + Themed(11.0f)));
         }
         // Stretch badge (M7.2): the clip does not play 1:1 — the ratio the
         // stretch drag set, so the reason the waveform no longer lines up with
-        // the source is on the clip rather than in the user's memory. Right-
-        // aligned like the mute badge, and left of it when both show.
-        if (ClipIsStretched(c) && strip.Width() > Themed(44)) {
+        // the source is on the clip rather than in the user's memory. Left of
+        // the mute badge and right of the pitch field.
+        if (b.stretch.IsValid()) {
             char label[16];
             std::snprintf(label, sizeof(label), "\xC3\x97%.2f",
                           ClipStretchRatio(c));        // UTF-8 multiplication sign
-            const float w = StringWidth(label);
-            const float x = strip.right - Themed(4) - w
-                            - (c.muted ? Themed(12) : 0.0f);
-            if (x > strip.left + Themed(2)) {
-                SetHighColor(Rgb(255, 226, 150));
-                DrawString(label, BPoint(x, strip.top + Themed(11)));
-            }
+            SetHighColor(Rgb(255, 226, 150));
+            DrawString(label, BPoint(b.stretch.left, strip.top + Themed(11.0f)));
         }
         }
     }

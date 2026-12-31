@@ -16,11 +16,19 @@
 // The two policy decisions here are the clamp and the drag derivation; both are
 // host-tested (tests/stretch_tests.cpp) because getting them wrong is silent —
 // a clip that reads past its trimmed span still sounds like audio.
+//
+// Pitch-shift (package 64) composes the two stages that already exist rather
+// than adding a DSP class: reading the source P times faster (`rateFactor`)
+// transposes it by `semis`, and handing the Stretcher the ratio r * P restores
+// the timeline length. Source frames consumed stay lengthFrames / r: the pitch
+// cancels out of the span (read P times faster, stretched back by r * P).
 #pragma once
 
 #include "Project.h"
 
 #include <cmath>
+#include <cstdio>
+#include <string>
 
 namespace daw {
 
@@ -96,6 +104,70 @@ inline double StretchRatioForDrag(const Clip& c, Frame newTimelineLen,
     if (spanSrc < 1.0) spanSrc = 1.0;           // degenerate: keep it finite
     const double spanTimeline = spanSrc / rate; // that span, in timeline frames
     return ClampStretchRatio((double)newTimelineLen / spanTimeline);
+}
+
+// --- pitch-shift (package 64) -------------------------------------------
+//
+// The pinned range, in semitones. Widths beyond an octave in either direction
+// push the composed stage (r * P) far enough past what WSOLA was tuned for
+// that the smearing stops being musical; the command and the loader both clamp
+// into this range, so a hand-edited file cannot put the DSP elsewhere.
+constexpr int kMinPitchSemis = -12;
+constexpr int kMaxPitchSemis = 12;
+
+inline int ClampPitchSemis(int semis) {
+    if (semis < kMinPitchSemis) return kMinPitchSemis;
+    if (semis > kMaxPitchSemis) return kMaxPitchSemis;
+    return semis;
+}
+
+// 2^(semis/12): the factor the source is read faster by to transpose it. The
+// endpoints are exact in IEEE double (2.0, 0.5, 1.0), which is what lets the
+// tests pin them with ==.
+inline double PitchFactor(int semis) {
+    return std::pow(2.0, (double)ClampPitchSemis(semis) / 12.0);
+}
+
+// A clip's pitch factor, read through the clamp like its stretch ratio.
+inline double ClipPitchFactor(const Clip& c) {
+    return PitchFactor(c.pitchSemis);
+}
+
+// What the stretch/pitch stage does for one clip. The engine, the exporter and
+// the drawing all call ClipStretchStage() and nothing else, so they cannot
+// disagree about WHEN the stage runs or what it is handed:
+//
+//   needed     true when the stage must run at all (stretched OR pitched); a
+//              false stage is today's decode -> resample -> ring path, which
+//              is what keeps a 0-semis, unstretched clip byte-identical;
+//   ratio      what the Stretcher is prepared with: r * P (output duration per
+//              resampled frame), which restores the timeline length;
+//   rateFactor P: the resampler's input rate is the source's scaled by this.
+struct StretchStage {
+    bool   needed     = false;
+    double ratio      = 1.0;
+    double rateFactor = 1.0;
+};
+
+inline StretchStage ClipStretchStage(const Clip& c) {
+    const double r = ClipStretchRatio(c);
+    const double P = ClipPitchFactor(c);
+    StretchStage s;
+    s.needed     = ClipIsStretched(c) || ClampPitchSemis(c.pitchSemis) != 0;
+    s.ratio      = r * P;
+    s.rateFactor = P;
+    return s;
+}
+
+// The clip's pitch readout, shared by the strip's field/badge and the tests:
+// "0 st", "+3 st", "-2 st". The badge only shows a non-zero value; the field
+// shows "0 st" dim so the control is discoverable before the first edit.
+inline std::string ClipPitchLabel(int semis) {
+    const int s = ClampPitchSemis(semis);
+    char buf[16];
+    if (s == 0) std::snprintf(buf, sizeof(buf), "0 st");
+    else        std::snprintf(buf, sizeof(buf), "%+d st", s);
+    return std::string(buf);
 }
 
 } // namespace daw

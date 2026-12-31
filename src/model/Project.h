@@ -42,13 +42,16 @@ struct Clip {
     int         colorIndex    = 0;
     bool        muted         = false;
     FadeShape   fadeShape     = FadeShape::Linear;
-    // Time-stretch (M7.2). `stretchRatio` is an OUTPUT DURATION multiplier:
-    // 1.0 = play as recorded, 2.0 = twice as long (half speed), 0.5 = twice as
-    // fast; pitch is unchanged. `lengthFrames` above stays the TIMELINE length,
-    // so the source frames consumed are lengthFrames / stretchRatio (see
-    // model/ClipStretch.h for the pinned convention and the range clamp).
-    // `pitchSemis` was serialized with the ratio from the start so the format
-    // is stable, but v1 does not shift pitch (see docs/PLAN_1.0.md M7.2).
+    // Time-stretch (M7.2) and pitch-shift (package 64). `stretchRatio` is an
+    // OUTPUT DURATION MULTIPLIER: 1.0 = play as recorded, 2.0 = twice as long
+    // (half speed), 0.5 = twice as fast; pitch is unchanged. `lengthFrames`
+    // above stays the TIMELINE length, so the source frames consumed are
+    // lengthFrames / stretchRatio (see model/ClipStretch.h for the pinned
+    // convention and the range clamp). `pitchSemis` transposes the clip by
+    // that many semitones (-12..+12, 0 = as recorded) at the SAME timeline
+    // length: the source is read 2^(semis/12) times faster and the stretcher
+    // is handed the composed ratio stretchRatio * factor, so position, trim
+    // and stretch are untouched and the source span does not change.
     double      stretchRatio  = 1.0;
     int         pitchSemis    = 0;
 };

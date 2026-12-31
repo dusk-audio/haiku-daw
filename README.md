@@ -26,6 +26,9 @@ and unit-tested on any host; only the engine and the UI need Haiku.
   where clips overlap. Per-clip name, colour, gain, mute.
 - Stretch to fit: **Cmd**-drag (or **Alt**-drag) a clip's right edge and it
   time-stretches (WSOLA), keeping its pitch, with the ratio drawn on the clip.
+- Pitch-shift: the clip strip's ±12-semitone field (wheel, drag or the clip
+  menu) transposes a clip at the same timeline length, with the shift drawn on
+  the clip; pitch and length are independent edits.
 - Multi-select (rubber-band or Cmd-click) with group move, delete and
   duplicate; a time range that is independent of the clips, with Cut, Copy,
   Paste, Delete and Insert Silence.
@@ -236,10 +239,13 @@ the version string says 1.0.0 and the changelog heading says unreleased.
 
 ## Known limitations
 
-- **No pitch-shift.** Time-stretch is in (Cmd-drag a clip's right edge, or
-  Alt-drag); it keeps the recorded pitch, and the last few milliseconds of a
-  stretched clip that ends mid-file are windowed down rather than continued
-  into the material after it.
+- **Pitch-shift quality is WSOLA, not a phase vocoder.** A clip's pitch field
+  transposes ±12 semitones by reading the source faster and composing the
+  WSOLA ratio, so a large shift on a decaying harmonic signal (piano, voice)
+  smears, worse downwards. Time-stretch and pitch are independent: the pitch
+  field leaves position, trim and stretch alone, and the last few milliseconds
+  of a stretched clip that ends mid-file are windowed down rather than
+  continued into the material after it.
 - **Five of the 128 MIDI controllers are audible** — CC1 (mod wheel), CC7,
   CC10, CC11 and CC64 (sustain) — plus pitch-bend, which is its own message
   rather than a controller number. Any other controller can be

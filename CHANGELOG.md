@@ -23,8 +23,12 @@ file existed is in `git log` and `docs/ROADMAP.md`.
 - Time-stretch: Cmd-drag (or Alt-drag) a clip's right edge to stretch it to
   fit, with the ratio drawn on the clip. WSOLA on the disk thread and the same
   stretcher in the exporter, so a stretched clip plays and bounces the same and
-  a seek lands on the same synthesis grid. Pitch stays as recorded — pitch-shift
-  is not in this release.
+  a seek lands on the same synthesis grid.
+- Clip pitch-shift: -12..+12 semitones on the clip strip's pitch field (wheel
+  one semitone per notch, drag up/down, Shift fine) or the clip menu, with the
+  shift drawn on the clip. The source is read faster and the stretcher takes
+  the composed ratio, so the clip transposes at the same timeline length;
+  position, trim and stretch are untouched and a bounce matches playback.
 - Region operations and track freeze run as background jobs with a progress bar
   and Cancel; the window stays responsive, a cancelled job applies nothing, and
   nothing half-written is left where a finished file is expected.
