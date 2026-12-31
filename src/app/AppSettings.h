@@ -88,6 +88,10 @@ struct AppSettings {
     // default: it is what every DAW does, and an editor that is silent when
     // you click a note reads as broken.
     bool  previewNotes      = true;
+    // The audio output device by Media Kit node name (M5.3). Empty = the
+    // system default (the system mixer). A name the machine no longer offers
+    // falls back to the system default when the engine opens its output.
+    std::string outputDevice;
 
     std::vector<std::string> recentProjects;
     static constexpr size_t kMaxRecent = 10;

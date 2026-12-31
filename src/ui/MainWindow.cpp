@@ -1199,6 +1199,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
             if (msg->FindFloat("uiscale", &f) == B_OK) v.uiScale = f;
             if (msg->FindString("projdir", &s) == B_OK && s) v.projectDir = s;
             if (msg->FindInt32("autosv", &i)  == B_OK) v.autosaveSeconds = i;
+            if (msg->FindString("outdev", &s) == B_OK && s) v.outputDevice = s;
             ApplyPrefs(v);
             break;
         }
@@ -4524,6 +4525,10 @@ void MainWindow::LoadSettings() {
     fTransportCtl.fMetronomeGain  = s.metronomeLevel;
     fPrefsSampleRate      = s.defaultSampleRate;
     fPrefsProjectDir      = s.projectDir;
+    fPrefsOutputDevice    = s.outputDevice;
+    fTransportCtl.fOutputDevice = fPrefsOutputDevice;
+    if (fTransportCtl.fEngine)
+        fTransportCtl.fEngine->SetOutputDevice(fTransportCtl.fOutputDevice);
     // The UI SCALE is APPLIED here, not only read. main.cpp applies the stored
     // scale before the first window exists, so for a fresh launch the two
     // agree — but any other reload (the suite's ReloadSettings, and the
@@ -4590,6 +4595,7 @@ void MainWindow::SaveSettings() {
     s.uiScale           = fPrefsUiScale;
     s.projectDir        = fPrefsProjectDir;
     s.autosaveSeconds   = fPrefsAutosaveSeconds;
+    s.outputDevice      = fPrefsOutputDevice;
     const BRect fr = BWindow::Frame();
     s.winL = fr.left; s.winT = fr.top; s.winR = fr.right; s.winB = fr.bottom;
     // The panes as the user left them (M1.4).
@@ -5067,6 +5073,7 @@ Engine* MainWindow::EnsureAuditionEngine(TrackId track) {
         return e;   // already up (a stopped engine would eat the click: the
                     // ring it drains is only read while the callback runs)
     e->SetBufferFrames(fTransportCtl.fBufferFrames);
+    e->SetOutputDevice(fTransportCtl.fOutputDevice);
     e->SetMonitorOnly(true);
     e->SetAuditionTrack(track);
     const Frame ph = fProject->transport.playhead;
@@ -5468,6 +5475,7 @@ PrefsView MainWindow::CurrentPrefs() const {
     v.uiScale           = fPrefsUiScale;
     v.projectDir        = fPrefsProjectDir;
     v.autosaveSeconds   = fPrefsAutosaveSeconds;
+    v.outputDevice      = fPrefsOutputDevice;
     return v;
 }
 
@@ -5486,6 +5494,7 @@ void MainWindow::PushPrefsToWindow() {
     m.AddFloat("uiscale", v.uiScale);
     m.AddString("projdir", v.projectDir.c_str());
     m.AddInt32("autosv", v.autosaveSeconds);
+    m.AddString("outdev", v.outputDevice.c_str());
     fPrefsMsgr.SendMessage(&m);
 }
 
@@ -5511,6 +5520,15 @@ void MainWindow::ApplyPrefs(const PrefsView& v) {
     fTransportCtl.fBufferFrames = (size_t)(v.bufferFrames > 0 ? v.bufferFrames
                                                               : 512);
     fRecCtl.fCountInBars = v.countInBars;
+
+    // The output device (M5.3): the same rule as the buffer size -- the engine
+    // re-creates its player when the device differs, and it only ever opens one
+    // with the transport stopped. A name the machine no longer offers falls
+    // back to the system default inside the engine (AudioOutputs.h).
+    fPrefsOutputDevice = v.outputDevice;
+    fTransportCtl.fOutputDevice = fPrefsOutputDevice;
+    if (fTransportCtl.fEngine)
+        fTransportCtl.fEngine->SetOutputDevice(fTransportCtl.fOutputDevice);
 
     // Input monitoring: live, exactly as the Audio menu's toggle did it --
     // the timeline's "I" lamp, a running take's recorder, and the engine.

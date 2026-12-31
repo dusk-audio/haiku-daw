@@ -16,6 +16,7 @@
 #include "../model/Project.h"   // Project (ProjectEndFrame) + Frame
 
 #include <memory>
+#include <string>
 
 namespace daw {
 
@@ -56,6 +57,9 @@ public:
     bool        fPlaying = false;
     bool        fMonitoring = false;   // idle live-monitor engine up
     size_t      fBufferFrames = 512;   // output buffer frames/channel
+    // The chosen audio output device (M5.3), "" = the system default. Set from
+    // Preferences; the engine opens it when its player is next created.
+    std::string fOutputDevice;
     bool        fMetronome = false;
     // What the click sounds like (M3.5): the level it always had, and the
     // sound the Preferences window offers. Applied wherever the engine is

@@ -67,6 +67,7 @@ void TransportController::StartPlayback() {
 
     Engine* e = EnsureEngine();
     e->SetBufferFrames(fBufferFrames);
+    e->SetOutputDevice(fOutputDevice);
     e->SetMonitorOnly(false);   // an idle monitor session may have owned this engine
     // The device: the ONE part of a load that still runs here, because it is the
     // part whose failure the user is shown. The player is then kept, so this is
@@ -171,6 +172,7 @@ bool TransportController::StartRecordEngine(Frame engineStart) {
     const Frame tenMin = (Frame)(fWin->fProject->sampleRate * 600.0);
     Engine* e = EnsureEngine();
     e->SetBufferFrames(fBufferFrames);
+    e->SetOutputDevice(fOutputDevice);
     e->SetMonitorOnly(false);   // a monitor-only graph carries no clips
     const status_t dev = e->EnsurePlayer(*fWin->fProject);
     if (dev != B_OK) {

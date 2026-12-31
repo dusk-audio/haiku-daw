@@ -1,5 +1,6 @@
 #include "Engine.h"
 
+#include "AudioOutputs.h"   // M5.3: the output device a setting names
 #include "../dsp/EffectFactory.h"
 #include "../dsp/LatencyProbe.h"
 #include "../model/Crossfade.h"
@@ -1280,12 +1281,13 @@ Engine::~Engine() {
 
 status_t Engine::EnsurePlayer(const Project& project) {
     if (fPlayer && fPlayerRequestRate == project.sampleRate
-        && fPlayerRequestFrames == fBufferFrames)
+        && fPlayerRequestFrames == fBufferFrames
+        && fPlayerRequestDevice == fOutputDevice)
         return B_OK;
 
-    // Re-create for a different rate/buffer (or the first time). The old player
-    // is destroyed first: the caller only gets here with the transport stopped
-    // (play/monitor start, or a fresh engine).
+    // Re-create for a different rate/buffer/device (or the first time). The old
+    // player is destroyed first: the caller only gets here with the transport
+    // stopped (play/monitor start, or a fresh engine).
     fPlayer.reset();
     media_raw_audio_format format = media_raw_audio_format::wildcard;
     format.frame_rate    = project.sampleRate;
@@ -1296,7 +1298,30 @@ status_t Engine::EnsurePlayer(const Project& project) {
     // letting media_server suggest one. Smaller = lower latency, more xrun risk.
     format.buffer_size   = fBufferFrames * 2 * sizeof(float);
 
-    std::unique_ptr<BSoundPlayer> p(new BSoundPlayer(
+    std::unique_ptr<BSoundPlayer> p;
+    // A named device (M5.3): only a node with a free raw-audio input can be
+    // connected directly. The system mixer normally holds the machine's one
+    // output device, so this path is for a machine with a second one; a name
+    // that cannot be opened falls back to the system default rather than
+    // leaving the transport without an output.
+    if (!fOutputDevice.empty()) {
+        media_node node;
+        if (FindAudioOutputNode(BMediaRoster::Roster(), fOutputDevice, &node)) {
+            media_multi_audio_format multi = media_multi_audio_format::wildcard;
+            *(media_raw_audio_format*)&multi = format;
+            p.reset(new BSoundPlayer(node, &multi, "haiku_daw", nullptr,
+                                     PlayTrampoline, nullptr, this));
+            if (p->InitCheck() != B_OK) {
+                fprintf(stderr, "Engine: output device '%s' did not open: %s\n",
+                        fOutputDevice.c_str(), strerror(p->InitCheck()));
+                p.reset();
+            }
+        } else {
+            fprintf(stderr, "Engine: output device '%s' is not available; "
+                            "using the system default\n", fOutputDevice.c_str());
+        }
+    }
+    if (!p) p.reset(new BSoundPlayer(
         &format, "haiku_daw", PlayTrampoline, nullptr, this));
     const status_t err = p->InitCheck();
     if (err != B_OK) {
@@ -1306,6 +1331,7 @@ status_t Engine::EnsurePlayer(const Project& project) {
     fPlayer = std::move(p);
     fPlayerRequestRate   = project.sampleRate;
     fPlayerRequestFrames = fBufferFrames;
+    fPlayerRequestDevice = fOutputDevice;
     fOutputRate          = fPlayer->Format().frame_rate;
     fPlayerBufferBytes   = fPlayer->Format().buffer_size;
     fPlayersOpened.fetch_add(1, std::memory_order_relaxed);

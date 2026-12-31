@@ -6,7 +6,10 @@
 #include "widgets/DawSlider.h"
 #include "widgets/DawTextField.h"
 
+#include "../engine/AudioOutputs.h"   // M5.3: the machine's output devices
+
 #include <Directory.h>
+#include <MediaRoster.h>
 #include <Entry.h>
 #include <FilePanel.h>
 #include <LayoutBuilder.h>
@@ -165,18 +168,27 @@ void PreferencesWindow::BuildRows(BView* root) {
     BMenu* scaleMenu  = PickMenu("scale", scl.data(), (int)scl.size(), 0, 0);
     BMenu* autoMenu   = PickMenu("autosave", al.data(), (int)al.size(), 1, 0);
 
-    // ---- M5.3 SEAM: the audio output device ------------------------------
-    // The multichannel-input package owns device enumeration (plan M5.3) and
-    // adds the picker HERE: a menu of the live output nodes, a settings key for
-    // the chosen one, and the engine told at the next Play. Until then the row
-    // says what is actually happening -- the system's default -- and the note
-    // under it says choosing is not available yet, in the user's words rather
-    // than the roadmap's. The control is disabled because one that cannot do
-    // what it says is worse than no control.
-    static const char* const kDeviceLabels[1] = { "System default" };
-    BMenu* deviceMenu = PickMenu("device", kDeviceLabels, 1, 0, 0);
+    // ---- the audio output device (M5.3) ----------------------------------
+    // "System default" is the system mixer, which is what Haiku mixes every
+    // application through. A physical output is only offered when its node has
+    // a free raw-audio input to connect to: the mixer usually holds the one
+    // device, and a row naming it "(in use by the system mixer)" (disabled) is
+    // honest where a choice that cannot open is not (engine/AudioOutputs.h).
+    BMenu* deviceMenu = new BPopUpMenu("device");
+    fDeviceNames.clear();
+    BMenuItem* defaultDevice = new ThemedMenuItem("System default", nullptr);
+    defaultDevice->SetMarked(true);
+    deviceMenu->AddItem(defaultDevice);
+    fDeviceNames.push_back("");
+    for (const AudioOutputNode& d : EnumerateAudioOutputs(BMediaRoster::Roster())) {
+        BString label(d.name.c_str());
+        if (!d.available) label << " (in use by the system mixer)";
+        BMenuItem* item = new ThemedMenuItem(label.String(), nullptr);
+        if (!d.available) item->SetEnabled(false);
+        deviceMenu->AddItem(item);
+        fDeviceNames.push_back(d.name);
+    }
     fDevice = new DawMenuField("dv", "Output device:", deviceMenu);
-    fDevice->SetEnabled(false);
 
     fBuffer   = new DawMenuField("bf", "Buffer size:", bufferMenu);
     fRate     = new DawMenuField("sr", "Default sample rate:", rateMenu);
@@ -223,8 +235,8 @@ void PreferencesWindow::BuildRows(BView* root) {
     BLayoutBuilder::Group<>(root, B_VERTICAL, Themed(8.0f))
         .SetInsets(Themed(10.0f))
         .Add(fDevice)
-        .Add(new PrefsLabel("dvh", "The system's default output device is "
-                                   "used; choosing one is not available yet."))
+        .Add(new PrefsLabel("dvh", "Applied at the next Play. Devices the "
+                                   "system mixer is using cannot be chosen."))
         .Add(fBuffer)
         // What the row PROMISES, next to the row: the buffer is the audio
         // device's block size, and a running device is not re-opened under the
@@ -287,6 +299,9 @@ PrefsView PreferencesWindow::Values() const {
     v.autosaveSeconds = kAutosaveChoices[
         MarkedIndex(fAutosave ? fAutosave->Menu() : nullptr,
                     kAutosaveChoiceCount)];
+    if (!fDeviceNames.empty())
+        v.outputDevice = fDeviceNames[(size_t)MarkedIndex(
+            fDevice ? fDevice->Menu() : nullptr, (int)fDeviceNames.size())];
     return v;
 }
 
@@ -326,6 +341,14 @@ void PreferencesWindow::SetValues(const PrefsView& v) {
     if (fAutosave) mark(fAutosave->Menu(), IndexInSet(v.autosaveSeconds,
                                                       kAutosaveChoices,
                                                       kAutosaveChoiceCount, 1));
+    if (fDevice && !fDeviceNames.empty()) {
+        // An unplugged device is simply not in the list any more: the row
+        // falls back to the system default, which is what the engine does.
+        int index = 0;
+        for (size_t i = 0; i < fDeviceNames.size(); i++)
+            if (fDeviceNames[i] == v.outputDevice) { index = (int)i; break; }
+        mark(fDevice->Menu(), index);
+    }
     UpdateLevelLabel();
 }
 
@@ -356,6 +379,7 @@ void PreferencesWindow::NotifyChanged() {
     m.AddFloat("uiscale", v.uiScale);
     m.AddString("projdir", v.projectDir.c_str());
     m.AddInt32("autosv", v.autosaveSeconds);
+    m.AddString("outdev", v.outputDevice.c_str());
     fApply.SendMessage(&m);
 }
 
@@ -404,6 +428,7 @@ void PreferencesWindow::MessageReceived(BMessage* msg) {
             if (msg->FindFloat("uiscale", &f) == B_OK) v.uiScale = f;
             if (msg->FindString("projdir", &s) == B_OK && s) v.projectDir = s;
             if (msg->FindInt32("autosv", &i)  == B_OK) v.autosaveSeconds = i;
+            if (msg->FindString("outdev", &s) == B_OK && s) v.outputDevice = s;
             SetValues(v);
             break;
         }

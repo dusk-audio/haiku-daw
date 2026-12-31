@@ -55,6 +55,11 @@ void AppSettings::Sanitize() {
     browserPage = browserPage == 2 ? 2 : 1;
     if (!std::isfinite(browserWidth)) browserWidth = 240.0f;
     browserWidth = std::clamp(browserWidth, 180.0f, 640.0f);
+    // A device name is one line of the settings file (rest of the line), so a
+    // control character in it would split the file.
+    outputDevice.erase(std::remove_if(outputDevice.begin(), outputDevice.end(),
+        [](unsigned char c) { return c < 0x20 || c == 0x7f; }),
+        outputDevice.end());
 }
 
 void AppSettings::RememberRecent(std::vector<std::string>& recent,
@@ -103,6 +108,9 @@ std::string AppSettings::Serialize() const {
     // The default project folder (M3.5) may contain spaces -> rest of the
     // line, like lastdir below.
     o << "projdir " << projectDir << "\n";
+    // The chosen output device (M5.3) -- a node name, which may contain spaces
+    // -> rest of the line. Written only when one is chosen.
+    if (!outputDevice.empty()) o << "outdev " << outputDevice << "\n";
     // The recent list is one line per entry (paths may contain spaces -> rest
     // of the line, like lastdir below).
     for (const std::string& r : recentProjects)
@@ -183,6 +191,12 @@ bool AppSettings::Deserialize(const std::string& text) {
             std::getline(ls, rest);
             if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
             projectDir = rest;
+        }
+        else if (kw == "outdev") {
+            std::string rest;
+            std::getline(ls, rest);
+            if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+            outputDevice = rest;
         }
         else if (kw == "recent") {
             std::string rest;

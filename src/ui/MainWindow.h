@@ -266,6 +266,8 @@ public:
     // test (both are private state the window's message changes; M3.5).
     int BufferFramesForTest() const { return (int)fTransportCtl.fBufferFrames; }
     int CountInBarsForTest()  const { return fRecCtl.fCountInBars; }
+    // The output device the engine is told to open (M5.3): "" = system default.
+    const std::string& OutputDeviceForTest() const { return fTransportCtl.fOutputDevice; }
     // For the functional tests: re-run the settings load, which a restart would
     // do. The suite keeps ONE window for the whole run (closing it quits the
     // app), so the restore path is otherwise unreachable from a test.
@@ -698,6 +700,10 @@ private:
     float       fPrefsUiScale       = 0.0f;
     std::string fPrefsProjectDir;
     int         fPrefsAutosaveSeconds = 30;
+    // The audio output device by node name (M5.3), "" = the system default.
+    // Mirrored into TransportController::fOutputDevice, which hands it to the
+    // engine wherever an engine is built.
+    std::string fPrefsOutputDevice;
     // ---- the transport bar's own state (M3.1) -----------------------------
     // The time display's format is the WINDOW's: the display view cycles it by
     // asking, and the window formats every position, so there is one copy of

@@ -331,6 +331,24 @@ int main() {
         CHECK(a3.Deserialize("autosv -30\n"));
         CHECK(a3.autosaveSeconds == 0);
 
+        // The output device (M5.3): a Media Kit node name, so spaces survive
+        // the rest-of-line form; an absent key is the system default; the
+        // default is not written; a control character cannot ride in and split
+        // the settings file.
+        AppSettings d0;
+        CHECK(d0.outputDevice.empty());
+        CHECK(d0.Serialize().find("outdev") == std::string::npos);
+        d0.outputDevice = "HD Audio (output 1)";
+        AppSettings d1;
+        CHECK(d1.Deserialize(d0.Serialize()));
+        CHECK(d1.outputDevice == "HD Audio (output 1)");
+        AppSettings d2;
+        CHECK(d2.Deserialize("buffer 512\n"));
+        CHECK(d2.outputDevice.empty());
+        AppSettings d3;
+        CHECK(d3.Deserialize("outdev HD\x01" "Audio\n"));
+        CHECK(d3.outputDevice == "HDAudio");
+
         // The old numeric guard still holds and the sanitiser does not defeat
         // it: a good line beside a bad one is still parsed.
         AppSettings e;

@@ -10,11 +10,11 @@
 // and never writes the settings file. That is the settings vocabulary this
 // package settled on, shared with Project Settings (Cancel + Apply).
 //
-// The audio-output-device row is deliberately a disabled placeholder: this
-// package does not build device enumeration (the multichannel-input package,
-// plan M5.3, owns that and adds the picker here — see the seam in the .cpp).
-// The row says what a user can see for themselves (the system default) and the
-// note under it says choosing is not available yet.
+// The audio-output-device row lists the machine's physical outputs (M5.3) from
+// `engine/AudioOutputs.h`, plus "System default" (the system mixer, which is
+// what Haiku mixes every application through). An output the mixer already
+// holds has no free input to connect to, so its row is named as in use and
+// disabled rather than offered as a choice that cannot open.
 #pragma once
 
 #include "Theme.h"                 // ThemeAware + the tokens
@@ -24,6 +24,7 @@
 #include <Window.h>
 
 #include <string>
+#include <vector>
 
 class BCheckBox;
 class BFilePanel;
@@ -49,6 +50,7 @@ struct PrefsView {
     float       uiScale           = 0.0f;   // 0 = follow the system font
     std::string projectDir;
     int         autosaveSeconds   = 30;     // 0 = off
+    std::string outputDevice;               // "" = system default (M5.3)
 };
 
 // window -> MainWindow: a preference changed. Carries every field of PrefsView
@@ -101,7 +103,10 @@ private:
     void UpdateLevelLabel();
     void UpdateDirLabel();
 
-    BMenuField*   fDevice    = nullptr;   // disabled: see the M5.3 seam
+    BMenuField*   fDevice    = nullptr;   // M5.3: the output device picker
+    // The device menu's rows, parallel to its items: index 0 is the system
+    // default (""), then the machine's outputs by name.
+    std::vector<std::string> fDeviceNames;
     BMenuField*   fBuffer    = nullptr;
     BMenuField*   fRate      = nullptr;
     BMenuField*   fCountIn   = nullptr;

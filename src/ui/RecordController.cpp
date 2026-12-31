@@ -501,6 +501,7 @@ void RecordController::UpdateIdleMonitor() {
     const Frame tenMin = (Frame)(fWin->fProject->sampleRate * 600.0);
     Engine* e = fWin->fTransportCtl.EnsureEngine();
     e->SetBufferFrames(fWin->fTransportCtl.fBufferFrames);
+    e->SetOutputDevice(fWin->fTransportCtl.fOutputDevice);
     e->SetMonitorOnly(true);
     // Synchronous on purpose: starting the monitor is a user action with an
     // immediate answer (the meters either come alive or the reason is shown),

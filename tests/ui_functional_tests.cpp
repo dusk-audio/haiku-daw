@@ -9108,14 +9108,24 @@ static void TestPreferences(MainWindow* win, Project& project) {
                   && std::strcmp(apply->Label(), "Apply") == 0);
             CHECK(apply != nullptr && w->DefaultButton() == apply);
             CHECK((w->Flags() & B_CLOSE_ON_ESCAPE) != 0);
-            // The device row says what is true for a user -- the system's
-            // default is used -- and not what a roadmap note said.
-            if (BMenuField* dv = dynamic_cast<BMenuField*>(w->FindView("dv")))
+            // The device row (M5.3) is a real picker: its first row is the
+            // system default, an in-use output is named so and disabled, and
+            // the note says when a choice takes effect.
+            if (BMenuField* dv = dynamic_cast<BMenuField*>(w->FindView("dv"))) {
+                CHECK(dv->IsEnabled());
                 CHECK(dv->Menu() != nullptr && dv->Menu()->ItemAt(0) != nullptr
                       && std::strcmp(dv->Menu()->ItemAt(0)->Label(),
                                      "System default") == 0);
+                for (int32 i = 1; i < dv->Menu()->CountItems(); i++) {
+                    BMenuItem* it = dv->Menu()->ItemAt(i);
+                    if (it == nullptr || it->Label() == nullptr) continue;
+                    const bool inUse =
+                        BString(it->Label()).FindFirst("in use") >= 0;
+                    CHECK(inUse == !it->IsEnabled());
+                }
+            }
             if (BStringView* hint = dynamic_cast<BStringView*>(w->FindView("dvh")))
-                CHECK(BString(hint->Text()).FindFirst("not available yet") >= 0);
+                CHECK(BString(hint->Text()).FindFirst("Applied at the next Play") >= 0);
             w->Unlock();
         }
     }
@@ -9490,12 +9500,19 @@ static void TestPreferences(MainWindow* win, Project& project) {
     }
     snooze(200000);
 
-    // The output-device row is a DISABLED placeholder (M5.3 owns the picker and
-    // has not landed), and a disabled control that does what it says it cannot
-    // do is worse than no control: a click on it must open nothing.
-    CHECK(clickView(findPrefs(), fDevice));
-    snooze(400000);
-    CHECK(findPopup() == nullptr);
+    // The output-device row (M5.3) is a picker: choosing its first row keeps
+    // the system default (the only row a machine whose output device the
+    // system mixer holds enables).
+    CHECK(pickRow(fDevice, 0) == 0);
+    snooze(200000);
+    {
+        bool isDefault = false;
+        if (win->LockWithTimeout(1000000) == B_OK) {
+            isDefault = win->OutputDeviceForTest().empty();
+            win->Unlock();
+        }
+        CHECK(isDefault);
+    }
 
     // Apply is a real button of the window: invoking it is what a click does,
     // and it commits the whole view.
@@ -9544,6 +9561,21 @@ static void TestPreferences(MainWindow* win, Project& project) {
         CHECK(v.autosaveSeconds == 0);
         CHECK(std::fabs(v.metronomeLevel - (float)levelPct / 100.0f) < 0.02f);
     }
+    // The output device (M5.3): a name the app is given reaches the engine,
+    // and one this machine does not offer falls back to the system default at
+    // the next Play instead of leaving the transport without an output
+    // (the engine's EnsurePlayer). The Play below is that next Play.
+    {
+        BMessage device(kMsgPrefsChanged);
+        device.AddString("outdev", "No such audio output");
+        win->PostMessage(&device);
+        CHECK(WaitFor([&] {
+            if (win->LockWithTimeout(1000000) != B_OK) return false;
+            const bool ok = win->OutputDeviceForTest() == "No such audio output";
+            win->Unlock();
+            return ok;
+        }));
+    }
     // ... and the engine the next Play builds carries the buffer size AND the
     // click's own sound and level (a row whose value nothing reads would pass a
     // state check and still be a dead control).
@@ -9554,6 +9586,19 @@ static void TestPreferences(MainWindow* win, Project& project) {
                     - (float)levelPct / 100.0f) < 0.02f);
     win->PostMessage(MSG_STOP);
     CHECK(WaitFor([&] { return !win->IsPlaying(); }));
+    // Back to the system default: the rest of the run (and the settings reload
+    // below) expects the device it started with.
+    {
+        BMessage reset(kMsgPrefsChanged);
+        reset.AddString("outdev", "");
+        win->PostMessage(&reset);
+        CHECK(WaitFor([&] {
+            if (win->LockWithTimeout(1000000) != B_OK) return false;
+            const bool ok = win->OutputDeviceForTest().empty();
+            win->Unlock();
+            return ok;
+        }));
+    }
 
     // Everything the window did is in the settings file: reload it the way a
     // restart would and read the values back out of the window. The SCALE is

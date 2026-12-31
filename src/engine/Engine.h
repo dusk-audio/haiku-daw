@@ -1148,6 +1148,13 @@ public:
     // higher xrun risk. Call before Load().
     void SetBufferFrames(size_t n) { if (n >= 32) fBufferFrames = n; }
 
+    // The audio output device by Media Kit node name (M5.3), or "" for the
+    // system default (the system mixer). Applied when the player is next
+    // (re)created; a name that is not connectable falls back to the system
+    // default instead of failing to open an output (AudioOutputs.h).
+    void SetOutputDevice(const std::string& name) { fOutputDevice = name; }
+    const std::string& OutputDevice() const { return fOutputDevice; }
+
     // True once the playhead has passed the end of all clips.
     bool  IsFinished() const { return fFinished.load(); }
     Frame Playhead() const { return fPlayhead.load(); }
@@ -1372,6 +1379,10 @@ private:
     // (keep it) from a format change (re-create it).
     double fPlayerRequestRate   = 0.0;
     size_t fPlayerRequestFrames = 0;
+    // The output device the live player was opened for ("" = system default),
+    // and the one asked for; a difference re-creates the player.
+    std::string fOutputDevice;
+    std::string fPlayerRequestDevice;
     size_t fPlayerBufferBytes   = 0;   // what the device actually negotiated
     std::atomic<uint64_t> fPlayersOpened{0};
     std::atomic<uint64_t> fPlayerStarts{0};
