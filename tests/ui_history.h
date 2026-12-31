@@ -53,6 +53,7 @@ static void TestUndoHistory(MainWindow* win, Project& project,
     history->Unlock();
     CHECK(namesOk == 1);
     CHECK(rowsOk == 1);
+    Shot("undo-history");
 
     // Click the row for the state before the two adds: two steps back, in one
     // gesture (not two Undo presses).
