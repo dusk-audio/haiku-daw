@@ -10267,6 +10267,7 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_lv2_audio_feed.h"
 #include "ui_history.h"
 #include "ui_transport_glyphs.h"
+#include "ui_file_filters.h"
 
 static int32 TestThread(void*) {
     // A leftover recovery file makes the window open its "Recover?" alert when
@@ -10283,6 +10284,7 @@ static int32 TestThread(void*) {
     // SECOND button now: Recover is the alert's default (button 0).
     AnswerAlertWhenUp("Recover", 1, 4000000);
 
+    TestFileFilters();
     TestCommercialSharedWidgets();
     TestCommercialInspector();
     TestCommercialMixer();

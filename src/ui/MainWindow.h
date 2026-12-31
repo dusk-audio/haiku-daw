@@ -48,6 +48,7 @@ class BButton;
 class BStringView;
 class BMessageRunner;
 class BFilePanel;
+class BRefFilter;
 class BSlider;
 class BMenuItem;
 class BTextControl;
@@ -456,6 +457,11 @@ private:
     // history change; a click in it walks the stack to that entry.
     void ShowHistoryWindow();
     void PushHistoryList();
+    // The file panels' ref filters (HIG C-13). BFilePanel never owns its
+    // filter, so each one lives here for the life of the window.
+    BRefFilter* ProjectFilter();   // .dawproj
+    BRefFilter* AudioFilter();     // the audio files this build reads/writes
+    BRefFilter* MidiFilter();      // .mid / .midi
     // The 60 Hz pulse's cheap check: an edit is executed on the stack from a
     // dozen places (the timeline's own gestures included), so the pulse is the
     // one thing that sees every one of them. A signature (depths + the current
@@ -558,6 +564,9 @@ private:
     BMessenger                fMarkersMsgr;  // open markers window (the list push)
     BMessenger                fHistoryMsgr;  // open undo history window (ditto)
     uint64_t                  fHistorySig = 0;   // what the window was last sent
+    BRefFilter*               fProjectFilter = nullptr;   // file-panel filters
+    BRefFilter*               fAudioFilter = nullptr;     // (BFilePanel never
+    BRefFilter*               fMidiFilter = nullptr;      //  owns its filter)
     BMessenger                fRollMsgr;     // last-opened piano roll (playhead)
 
     // --- the piano roll's sync + audition (package 51) ---------------------

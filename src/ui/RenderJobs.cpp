@@ -18,6 +18,12 @@
 #include <cmath>
 #include <string>
 
+#include <Path.h>
+#include <String.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
 namespace daw {
 
 namespace {
@@ -144,10 +150,33 @@ void RenderJobs::FinishExport() {
                                                      // loud half of the same
                                                      // report
         // Only a real failure is worth an alert: a cancel is the user's own
-        // doing, and it already said so on stderr.
-        BAlert* a = new ThemedAlertWindow("Export", "The export failed. Nothing was "
-                               "written to that name.", "OK", nullptr, nullptr,
-                               B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+        // doing, and it already said so on stderr. Say WHY when it can be
+        // told from here, and what to do about it: the exporter's own status
+        // goes to stderr, which a user who double-clicked the app never sees
+        // (HIG 6, error messages: reason + suggestion).
+        BString text("The export failed. Nothing was written to that name.\n\n");
+        BPath out(fExportPath.c_str()), folder;
+        struct stat folderStat;
+        struct statvfs vfs;
+        if (out.InitCheck() != B_OK || out.GetParent(&folder) != B_OK)
+            text << "The destination is not a valid path. Choose another "
+                    "folder and export again.";
+        else if (stat(folder.Path(), &folderStat) != 0)
+            text << "The folder \"" << folder.Path() << "\" is not there any "
+                    "more. Choose another folder and export again.";
+        else if (access(folder.Path(), W_OK) != 0)
+            text << "The folder \"" << folder.Path() << "\" cannot be written "
+                    "to. Choose another folder and export again.";
+        else if (statvfs(folder.Path(), &vfs) == 0
+                 && (unsigned long long)vfs.f_bavail * vfs.f_frsize
+                        < 1024ull * 1024ull)
+            text << "The disk is full. Free some space and export again.";
+        else
+            text << "Check that there is room on the disk and that nothing "
+                    "else is holding the file, then export again.";
+        BAlert* a = new ThemedAlertWindow("Export", text.String(), "OK", nullptr,
+                                          nullptr, B_WIDTH_AS_USUAL,
+                                          B_WARNING_ALERT);
         a->Go(nullptr);   // async, like the other warnings
     }
     fWin->UpdatePulse();

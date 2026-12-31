@@ -41,10 +41,13 @@
 #include <Path.h>
 #include <Resources.h>
 #include <Roster.h>
+#include <Screen.h>
 
 #include <cstdio>
 #include <cstring>
 #include <string>
+
+#include <algorithm>   // std::min (the first window's frame)
 #include <vector>
 
 using namespace daw;
@@ -163,7 +166,18 @@ public:
             fStack.MarkSaved();
         }
 
-        BRect frame(80, 80, 80 + 1000, 80 + 560);
+        // The first window: centred on the screen and a little above the
+        // middle (HIG, naming/placement/size), and never larger than the
+        // screen it opens on — the old 1000x560 at (80,80) ran off a smaller
+        // display once the title bar and the Deskbar were counted. A restored
+        // frame from AppSettings replaces this in LoadSettings, clamped there.
+        BScreen screen;
+        const BRect area = screen.Frame();
+        const float w = std::min(1000.0f, area.Width() - 40.0f);
+        const float h = std::min(560.0f, area.Height() - 80.0f);
+        const float x = area.left + (area.Width() - w) * 0.5f;
+        const float y = area.top + (area.Height() - h) * 0.35f;
+        BRect frame(x, y, x + w, y + h);
         fWindow = new MainWindow(frame, &fProject, &fStack, &fPeaks);
         fWindow->Show();
 

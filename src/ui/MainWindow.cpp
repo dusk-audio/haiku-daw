@@ -18,6 +18,7 @@
 #include "MixerWindow.h"
 #include "MarkersWindow.h"   // the markers/locations list (M2.7)
 #include "HistoryWindow.h"   // the undo history list (post-1.0)
+#include "FileFilters.h"     // the file panels' ref filters (HIG C-13)
 #include "PluginBrowser.h"
 #include "ExportWindow.h"
 #include "ExportProgressWindow.h"
@@ -805,6 +806,10 @@ MainWindow::~MainWindow() {
     delete fImportPanel;
     delete fMidiImportPanel;
     delete fMidiExportPanel;
+    // After the panels: they hold the pointers (BFilePanel never owns them).
+    delete fProjectFilter;
+    delete fAudioFilter;
+    delete fMidiFilter;
     // Hidden panes and inactive pages have left the window tree. Their
     // current children remain owned by them; release only detached roots,
     // processing page views before the containers that may own them.
@@ -1286,6 +1291,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
                     BMessenger to(this);
                     fExportPanel = new BFilePanel(B_SAVE_PANEL, &to, NULL, 0, false,
                                                   new BMessage(MSG_EXPORT_REF));
+                    fExportPanel->SetRefFilter(AudioFilter());
                 }
                 // The prefilled name carries the container's own extension, so
                 // a FLAC bounce is not offered as "mix.wav".
@@ -1330,6 +1336,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 BMessenger to(this);
                 fMidiImportPanel = new BFilePanel(B_OPEN_PANEL, &to, NULL, 0,
                     false, new BMessage(MSG_IMPORT_MIDI_REF));
+                fMidiImportPanel->SetRefFilter(MidiFilter());
             }
             ShowPanel(fMidiImportPanel, "Import MIDI");
             break;
@@ -1346,6 +1353,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 BMessenger to(this);
                 fMidiExportPanel = new BFilePanel(B_SAVE_PANEL, &to, NULL, 0,
                     false, new BMessage(MSG_EXPORT_MIDI_REF));
+                fMidiExportPanel->SetRefFilter(MidiFilter());
             }
             ShowPanel(fMidiExportPanel, "Export MIDI", ProjectDocument::DisplayName(fDoc.Path()) + ".mid");
             break;
@@ -2425,6 +2433,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 BMessenger to(this);
                 fSavePanel = new BFilePanel(B_SAVE_PANEL, &to, NULL, 0, false,
                                             new BMessage(MSG_SAVE_REF));
+                fSavePanel->SetRefFilter(ProjectFilter());
                 // The default project folder (M3.5): where a first save
                 // starts. After the first save the panel remembers the folder
                 // the user actually used, which is the better answer.
@@ -2471,6 +2480,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 BMessenger to(this);
                 fOpenPanel = new BFilePanel(B_OPEN_PANEL, &to, NULL, 0, false,
                                             new BMessage(MSG_OPEN_REF));
+                fOpenPanel->SetRefFilter(ProjectFilter());
             }
             ShowPanel(fOpenPanel, "Open Project");
             break;
@@ -2497,6 +2507,7 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 BMessenger to(this);
                 fImportPanel = new BFilePanel(B_OPEN_PANEL, &to, NULL, 0, false,
                                               new BMessage(MSG_IMPORT_REF));
+                fImportPanel->SetRefFilter(AudioFilter());
             }
             ShowPanel(fImportPanel, "Import Audio");
             break;
@@ -4020,6 +4031,7 @@ void MainWindow::StartRelinkWalk(std::vector<RelinkEntry> missing) {
         BMessenger to(this);
         fRelinkPanel = new BFilePanel(B_OPEN_PANEL, &to, NULL, 0, false,
                                       new BMessage(MSG_RELINK_REF));
+        fRelinkPanel->SetRefFilter(AudioFilter());
     }
     RelinkNext();
 }
@@ -5258,6 +5270,26 @@ void MainWindow::MaybePushHistoryList() {
 
 // Edit > Undo History: one window, like the markers list (M1.4's rule). Asking
 // again brings the open one forward with the current list.
+// The file panels' ref filters (HIG C-13). Show what the panel is for, keep
+// unfiled entries visible (the HIG's own warning), and keep the filter alive
+// here: BFilePanel never owns it.
+BRefFilter* MainWindow::ProjectFilter() {
+    if (!fProjectFilter) fProjectFilter = new SuffixRefFilter({".dawproj"});
+    return fProjectFilter;
+}
+
+BRefFilter* MainWindow::AudioFilter() {
+    if (!fAudioFilter)
+        fAudioFilter = new SuffixRefFilter({".wav", ".aif", ".aiff", ".aifc",
+                                            ".flac", ".ogg", ".oga"});
+    return fAudioFilter;
+}
+
+BRefFilter* MainWindow::MidiFilter() {
+    if (!fMidiFilter) fMidiFilter = new SuffixRefFilter({".mid", ".midi"});
+    return fMidiFilter;
+}
+
 void MainWindow::ShowHistoryWindow() {
     if (fHistoryMsgr.IsValid()) {
         PushHistoryList();
