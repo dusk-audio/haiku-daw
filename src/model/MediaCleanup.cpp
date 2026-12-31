@@ -109,12 +109,16 @@ std::vector<std::string> UnreferencedAudioFiles(const Project& p,
     // Everything a clip names, in the form the folder listing will produce.
     // MIDI regions are not consulted: they carry their notes inline, so no clip
     // of theirs names a file.
+    // Compared lower-cased: Haiku's BFS is case-insensitive, so a clip stored
+    // as "Kick.wav" plays a file the folder calls "kick.wav". A byte-exact
+    // test would call that file unreferenced and the cleanup would delete
+    // audio the project uses -- the safe direction is to treat the two as one.
     std::set<std::string> referenced;
     for (const Track& t : p.Tracks())
         for (const Clip& c : t.clips) {
             if (c.sourcePath.empty()) continue;
-            referenced.insert(
-                NormalizePath(ResolveMediaPath(c.sourcePath, projectDir)));
+            referenced.insert(Lower(
+                NormalizePath(ResolveMediaPath(c.sourcePath, projectDir))));
         }
 
     DIR* d = opendir(dir.c_str());
@@ -124,8 +128,8 @@ std::vector<std::string> UnreferencedAudioFiles(const Project& p,
         if (name == "." || name == "..") continue;
         if (!IsAudioFileName(name)) continue;
         const std::string full = JoinPath(dir, name);
-        if (full == projectFile) continue;
-        if (referenced.count(full) != 0) continue;
+        if (Lower(full) == Lower(projectFile)) continue;
+        if (referenced.count(Lower(full)) != 0) continue;
         // lstat, not stat: a symlink named like a take is NOT a file of this
         // project's media, and the caller deletes what it is handed.
         struct stat st;
@@ -171,6 +175,31 @@ std::vector<ArchiveCopy> ArchivePlan(const Project& p,
               [](const ArchiveCopy& a, const ArchiveCopy& b) {
                   return a.from < b.from;
               });
+    // Two distinct sources can land on one destination name: two files from
+    // different folders outside the project sharing a basename, or a file
+    // beside the project named like one taken from elsewhere. The copy would
+    // silently overwrite the first take with the second, so a colliding name
+    // gets " 2", " 3", ... before its suffix (the name a Tracker user would
+    // give the second copy). Compared lower-cased for the case-insensitive
+    // filesystem the destination usually sits on.
+    std::set<std::string> taken;
+    taken.insert(Lower(plan[0].to));     // the project file's own name
+    for (ArchiveCopy& copy : media) {
+        const std::string wanted = copy.to;
+        std::string candidate = wanted;
+        const size_t slash = wanted.find_last_of('/');
+        const size_t dot = wanted.find_last_of('.');
+        const bool hasExt = dot != std::string::npos
+                            && (slash == std::string::npos || dot > slash + 1);
+        for (int n = 2; taken.count(Lower(candidate)) != 0; n++) {
+            const std::string suffix = " " + std::to_string(n);
+            candidate = hasExt
+                ? wanted.substr(0, dot) + suffix + wanted.substr(dot)
+                : wanted + suffix;
+        }
+        copy.to = candidate;
+        taken.insert(Lower(candidate));
+    }
     for (const ArchiveCopy& copy : media) plan.push_back(copy);
     return plan;
 }

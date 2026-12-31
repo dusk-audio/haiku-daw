@@ -234,6 +234,56 @@ int main() {
         rmdir(otherDir.c_str());
     }
 
+    // --- a clip whose spelling differs in case still protects the file -------
+    // Haiku's BFS is case-insensitive, so a clip stored as "USED.WAV" plays the
+    // folder's used.wav; the cleanup must not call it unreferenced.
+    {
+        Project ci;   // nothing else referenced: used.wav is protected by case alone
+        AddClipTrack(ci, { MakeClip(7, "USED.WAV") });
+        const std::vector<std::string> unused =
+            UnreferencedAudioFiles(ci, projectPath, dir);
+        CHECK(!Has(unused, dir + "/used.wav"));
+        CHECK(Has(unused, dir + "/also.wav"));
+        CHECK(Has(unused, dir + "/zz-unused.wav"));
+    }
+
+    // --- two sources with one basename keep both copies ----------------------
+    // Distinct files that land on the same destination name (two outside files
+    // sharing a basename, or an outside one named like the project's own) must
+    // not overwrite each other: the later one gets " 2" before its suffix.
+    {
+        const std::string oa = Dir("otherA");
+        const std::string ob = Dir("otherB");
+        MakeDir(oa);
+        MakeDir(ob);
+        Touch(oa + "/dupe.wav");
+        Touch(ob + "/dupe.wav");
+        Touch(oa + "/used.wav");
+        Project c = p;
+        AddClipTrack(c, { MakeClip(8, oa + "/dupe.wav"),
+                          MakeClip(9, ob + "/dupe.wav"),
+                          MakeClip(10, oa + "/used.wav") });
+        const std::vector<ArchiveCopy> plan = ArchivePlan(c, projectPath, dest);
+        std::vector<std::string> tos;
+        for (const ArchiveCopy& e : plan) tos.push_back(e.to);
+        int dupes = 0;
+        for (size_t i = 0; i < tos.size(); i++)
+            for (size_t j = i + 1; j < tos.size(); j++)
+                if (tos[i] == tos[j]) dupes++;
+        CHECK(dupes == 0);
+        // Nothing dropped to dodge the clash: project + five distinct media.
+        CHECK(plan.size() == 6);
+        CHECK(Has(tos, dest + "/dupe.wav"));
+        CHECK(Has(tos, dest + "/dupe 2.wav"));
+        CHECK(Has(tos, dest + "/used.wav"));
+        CHECK(Has(tos, dest + "/used 2.wav"));
+        std::remove((oa + "/dupe.wav").c_str());
+        std::remove((ob + "/dupe.wav").c_str());
+        std::remove((oa + "/used.wav").c_str());
+        rmdir(oa.c_str());
+        rmdir(ob.c_str());
+    }
+
     // --- an empty project archives just the project file --------------------
     {
         Project r;
