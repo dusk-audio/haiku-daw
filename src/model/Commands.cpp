@@ -1781,7 +1781,7 @@ bool SetClipStretchCommand::Do(Project& p) {
     // because zero source frames consumed is not a stretch, it is a hole.
     c->lengthFrames = fNewLength > 1 ? fNewLength : 1;
     c->stretchRatio = ClampStretchRatio(fNewRatio);
-    c->pitchSemis   = fNewPitch;
+    c->pitchSemis   = ClampPitchSemis(fNewPitch);
     return true;
 }
 
@@ -1793,6 +1793,24 @@ void SetClipStretchCommand::Undo(Project& p) {
         c->stretchRatio = fOldRatio;
         c->pitchSemis   = fOldPitch;
     }
+}
+
+// --- SetClipPitchCommand (package 64) ---------------------------------
+
+bool SetClipPitchCommand::Do(Project& p) {
+    Track* t = p.FindTrack(fTrack);
+    if (!t) return false;
+    Clip* c = t->FindClip(fClip);
+    if (!c) return false;
+    fOld = c->pitchSemis;
+    c->pitchSemis = ClampPitchSemis(fNew);
+    return true;
+}
+
+void SetClipPitchCommand::Undo(Project& p) {
+    Track* t = p.FindTrack(fTrack);
+    if (!t) return;
+    if (Clip* c = t->FindClip(fClip)) c->pitchSemis = fOld;
 }
 
 // --- SetTrackColor / SetTrackHeight -----------------------------------

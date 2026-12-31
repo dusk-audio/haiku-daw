@@ -91,10 +91,15 @@ pitch-bend and the mod wheel are audible, live and on playback.
   the audio moves under the clip's window and the clip stays put (the edges and
   corners keep their own gestures). **Cmd**-drag (or **Alt**-drag) the right
   edge to *stretch* the clip — time-stretch, pitch kept, with the ratio drawn
-  on the clip. Double-click a clip to rename it in place on its name strip
-  (Enter commits, Esc cancels). Right-click for Copy / Delete / Split here /
-  Rename / Mute / Fade Shape / Normalize / Reverse / Strip Silence / Clear
-  Fades. Overlapping clips crossfade automatically, and **Shift** bypasses the
+  on the clip. The small **pitch field** at the right of the clip's name strip
+  shifts it -12..+12 semitones at the same timeline length: turn the wheel (one
+  semitone per notch, **Shift** for fine) or drag it up/down (up = higher); the
+  shift is drawn on the clip. Pitch and length are independent edits.
+  Double-click a clip to rename it in place on its name strip (Enter commits,
+  Esc cancels). Right-click for Copy / Delete / Split here / Rename / Next
+  Colour / Pitch ±1 / Reset Pitch / Mute / Fade Shape / Normalize / Reverse /
+  Strip Silence / Clear Fades. Overlapping clips crossfade automatically, and
+  **Shift** bypasses the
   grid for free placement. In a crossfade the click always takes the clip drawn
   on top.
 - **Multi-select:** rubber-band or Cmd-click, then move/delete/duplicate as a

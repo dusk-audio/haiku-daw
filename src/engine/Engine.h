@@ -62,6 +62,7 @@
 #include "StreamOrder.h"
 #include "StreamPool.h"
 #include "../model/Project.h"
+#include "../model/ClipStretch.h"   // StretchStage (stretch + pitch composition)
 #include "../model/RoutingGraph.h"
 #include "../model/Pdc.h"
 #include "../model/MidiExpression.h"   // BendPoint / VoiceExpression
@@ -97,11 +98,13 @@ public:
     // startFrame/lengthFrames/seekProjectDelta are in output (timeline) frames;
     // sourceOffset is in source frames. The stream resamples the source to
     // outputRate on its disk thread, so the ring is at the output rate.
-    // `stretchRatio` is the clip's output-duration multiplier (1.0 = play as
-    // recorded): the disk thread then runs the decoded, rate-matched audio
-    // through a Stretcher before the ring, and the source the pass consumes is
-    // that much shorter or longer. The ring stays 1 output frame per timeline
-    // frame, so nothing on the RT side knows (see model/ClipStretch.h).
+    // `stage` is what the clip's stretch/pitch policy resolved (see
+    // model/ClipStretch.h: ClipStretchStage): when it is needed the disk thread
+    // runs the decoded, rate-matched audio through a Stretcher before the ring,
+    // reading the source `rateFactor` times faster (pitch) and stretching by
+    // `ratio` (r * P) so the timeline length and the source span are untouched.
+    // The ring stays 1 output frame per timeline frame, so nothing on the RT
+    // side knows.
     TrackStream(TrackId track, const std::string& path, Frame startFrame,
                 Frame lengthFrames, Frame sourceOffset, float gain, float pan,
                 bool audible, Frame seekProjectDelta, float outputRate,
@@ -109,7 +112,7 @@ public:
                 FadeShape fadeInShape = FadeShape::Linear,
                 FadeShape fadeOutShape = FadeShape::Linear,
                 StreamLoopRange loop = StreamLoopRange{},
-                double stretchRatio = 1.0);
+                StretchStage stage = StretchStage{});
     ~TrackStream();
 
     // Open the clip's file, set up the pass cursor and seek the source. No
@@ -284,10 +287,16 @@ private:
     std::vector<float>         fResampled;    // disk-thread scratch buffer
     RingBuffer  fRing;
 
-    // --- the stretch stage (M7.2) -------------------------------------
-    // Null — and every field below unused — unless the clip's ratio is
-    // something other than 1.0, so an unstretched clip's disk path is exactly
-    // the decode -> resample -> ring it always was.
+    // --- the stretch/pitch stage (M7.2 + package 64) -------------------
+    // Null — and every field below unused — unless the clip is stretched or
+    // pitched (`fStage.needed`), so an ordinary clip's disk path is exactly
+    // the decode -> resample -> ring it always was. `fStage.ratio` (r * P) is
+    // what the Stretcher is prepared with; `fStage.rateFactor` (P) scales the
+    // resampler's input rate, which is what transposes the source.
+    // `fStretchRatio` is the clip's own output-duration ratio r = ratio / P:
+    // the source seek and the pass span divide by IT (the pitch cancels out of
+    // the source span — read faster, stretched back).
+    StretchStage fStage;
     double      fStretchRatio = 1.0;
     std::unique_ptr<Stretcher> fStretcher;   // built once, in Open()
     std::vector<float> fStretchIn;       // resampled source not yet taken

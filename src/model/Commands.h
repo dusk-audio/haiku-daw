@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Command.h"
+#include "ClipStretch.h"   // ClampPitchSemis (the pitch command's range)
 
 #include <algorithm>
 #include <string>
@@ -1343,15 +1344,16 @@ private:
 // apart would leave the clip playing material it no longer references.
 //
 // `ratio` is clamped into [kMinStretchRatio, kMaxStretchRatio]; `pitchSemis`
-// rides along so the field round-trips, but v1 does not shift pitch. Stores
-// the old length/ratio/pitch for Undo, and coalesces like SetTrackHeightCommand
-// so a drag that pushes per motion event collapses into one undo step.
+// rides along (clamped into [kMinPitchSemis, kMaxPitchSemis]) so a stretch
+// drag does not lose the clip's transposition. Stores the old
+// length/ratio/pitch for Undo, and coalesces like SetTrackHeightCommand so a
+// drag that pushes per motion event collapses into one undo step.
 class SetClipStretchCommand : public Command {
 public:
     SetClipStretchCommand(TrackId track, ClipId clip, Frame newLength,
                           double ratio, int pitchSemis = 0)
         : fTrack(track), fClip(clip), fNewLength(newLength),
-          fNewRatio(ratio), fNewPitch(pitchSemis) {}
+          fNewRatio(ratio), fNewPitch(ClampPitchSemis(pitchSemis)) {}
 
     bool Do(Project& p) override;
     void Undo(Project& p) override;
@@ -1374,6 +1376,37 @@ private:
     Frame   fOldLength = 0;
     double  fOldRatio  = 1.0;
     int     fOldPitch  = 0;
+};
+
+// --- clip pitch-shift (package 64) --------------------------------------
+
+// Narrow on purpose (the SetFxParamCommand pattern): a pitch edit touches
+// ONLY `pitchSemis` — position, length and stretch stay exactly as they are,
+// and the clip is transposed at the same timeline length (see
+// model/ClipStretch.h for the composed stage). The value is clamped in the
+// constructor, so no caller can push the DSP outside [-12, +12]. Coalesces
+// consecutive edits of the same clip into one undo step, the way a wheel sweep
+// or a drag should undo as one action (SetTrackHeightCommand's rule).
+class SetClipPitchCommand : public Command {
+public:
+    SetClipPitchCommand(TrackId track, ClipId clip, int semis)
+        : fTrack(track), fClip(clip), fNew(ClampPitchSemis(semis)) {}
+
+    bool Do(Project& p) override;
+    void Undo(Project& p) override;
+    std::string Name() const override { return "Pitch Shift Clip"; }
+    bool CoalesceInto(Command* prev) override {
+        auto* p = dynamic_cast<SetClipPitchCommand*>(prev);
+        if (!p || p->fTrack != fTrack || p->fClip != fClip) return false;
+        p->fNew = fNew;
+        return true;
+    }
+
+private:
+    TrackId fTrack;
+    ClipId  fClip;
+    int     fNew = 0;
+    int     fOld = 0;
 };
 
 // --- time-range edits (M2.4) --------------------------------------------

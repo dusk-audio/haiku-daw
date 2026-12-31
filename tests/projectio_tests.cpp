@@ -883,6 +883,61 @@ int main() {
             CHECK(stretches == 0);
             CHECK(clipLine.rfind("clip 1 0 96000 480 0 0 ", 0) == 0);
         }
+        // ...and 0 semitones is byte-identical on disk: a pitch edit that comes
+        // back to 0 leaves the whole file exactly as it was before it.
+        {
+            auto bytes = [](const char* f) {
+                std::ifstream in(f, std::ios::binary);
+                std::ostringstream os;
+                os << in.rdbuf();
+                return os.str();
+            };
+            const std::string before = bytes(sp);
+            CHECK(s.Execute(std::make_unique<SetClipPitchCommand>(t, id, 7), a));
+            CHECK(s.Execute(std::make_unique<SetClipPitchCommand>(t, id, 0), a));
+            CHECK(a.Tracks().front().clips.front().pitchSemis == 0);
+            CHECK(ProjectIO::Save(a, sp));
+            CHECK(!before.empty());
+            CHECK(bytes(sp) == before);
+        }
+        std::remove(sp);
+
+        // Pitch-only (package 64): ratio 1.0, semis 3 still writes the line —
+        // the pitch rides on the same optional record — and round-trips. The
+        // written ratio is the CLAMPED one, so a model built without the
+        // command cannot write a value the loader would change.
+        CHECK(s.Execute(std::make_unique<SetClipPitchCommand>(t, id, 3), a));
+        CHECK(ProjectIO::Save(a, sp));
+        {
+            std::ifstream in(sp);
+            std::string line, stretchLine;
+            while (std::getline(in, line))
+                if (line.rfind("clipstretch ", 0) == 0) stretchLine = line;
+            CHECK(stretchLine == "clipstretch 1 1 3");
+        }
+        {
+            Project p;
+            CHECK(ProjectIO::Load(p, sp));
+            CHECK(p.Tracks().size() == 1);
+            CHECK(p.Tracks()[0].clips[0].pitchSemis == 3);
+            CHECK(p.Tracks()[0].clips[0].stretchRatio == 1.0);
+        }
+        std::remove(sp);
+
+        // An out-of-range ratio/semis in the model goes out clamped (the same
+        // value the loader would clamp it to, so a round-trip is stable).
+        if (Track* mt = a.FindTrack(t)) {
+            mt->clips[0].stretchRatio = 99.0;
+            mt->clips[0].pitchSemis   = 99;
+        }
+        CHECK(ProjectIO::Save(a, sp));
+        {
+            std::ifstream in(sp);
+            std::string line, stretchLine;
+            while (std::getline(in, line))
+                if (line.rfind("clipstretch ", 0) == 0) stretchLine = line;
+            CHECK(stretchLine == "clipstretch 1 4 12");
+        }
         std::remove(sp);
     }
 
@@ -893,7 +948,7 @@ int main() {
     // has a dozen fields per record.
     {
         auto loadPatched = [](const std::string& from, const std::string& to,
-                              double* ratio) {
+                              double* ratio, int* semis = nullptr) {
             Project a;
             CommandStack s;
             s.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "L"), a);
@@ -915,12 +970,16 @@ int main() {
 
             Project b;
             *ratio = -1.0;
+            if (semis) *semis = 0x7fffffff;
             if (ProjectIO::Load(b, p) && !b.Tracks().empty()
-                && !b.Tracks()[0].clips.empty())
+                && !b.Tracks()[0].clips.empty()) {
                 *ratio = b.Tracks()[0].clips[0].stretchRatio;
+                if (semis) *semis = b.Tracks()[0].clips[0].pitchSemis;
+            }
             std::remove(p);
         };
         double r = 0.0;
+        int st = 0;
         // An older build's file simply has no such line: the clip is unstretched
         // and everything else loads as before.
         loadPatched("clipstretch 1 1.5 0\n", "", &r);
@@ -928,6 +987,17 @@ int main() {
         // A newer/hand-edited value outside the range is clamped, not trusted.
         loadPatched("clipstretch 1 1.5 0", "clipstretch 1 42 0", &r);
         CHECK(r == kMaxStretchRatio);
+        // Package 64: an out-of-range pitch is clamped the same way, and the
+        // optional semis field still defaults to 0 when absent.
+        loadPatched("clipstretch 1 1.5 0", "clipstretch 1 1.5 99", &r, &st);
+        CHECK(st == kMaxPitchSemis);
+        loadPatched("clipstretch 1 1.5 0", "clipstretch 1 1.5 -99", &r, &st);
+        CHECK(st == kMinPitchSemis);
+        loadPatched("clipstretch 1 1.5 0", "clipstretch 1 1.5", &r, &st);
+        CHECK(st == 0);
+        loadPatched("clipstretch 1 1.5 0", "clipstretch 1 1.5 7", &r, &st);
+        CHECK(st == 7);
+        CHECK(std::fabs(r - 1.5) < 1e-9);   // the ratio still loads beside it
     }
 
     // Compat: a file from before the stretch existed loads unstretched, an

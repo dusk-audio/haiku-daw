@@ -35,6 +35,7 @@
 #include "../src/synth/Synth.h"           // ...rendered, to prove it arrives
 #include "../src/model/Project.h"
 #include "../src/model/ProjectIO.h"   // the Open flow's fixture file
+#include "../src/model/ClipStretch.h"  // ClipPitchLabel / kMaxPitchSemis (package 64)
 #include "../src/model/Command.h"
 #include "../src/model/Commands.h"   // SetFxCommand
 #include "../src/engine/WavSource.h"   // reading a bounce back
@@ -10326,6 +10327,7 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_ripple_delete.h"
 #include "ui_archive.h"
 #include "ui_midi_learn.h"
+#include "ui_pitch_shift.h"
 
 // --- package 62: automation write / touch / latch ---------------------------
 // Drives the real inspector fader with posted mouse messages while the
@@ -10655,6 +10657,7 @@ static int32 TestThread(void*) {
     TestThemeScale(win, project);
     TestArrangeFeel(win, project);
     TestClipStretch(win, project, &stack);
+    TestClipPitch(win, project, &stack);
     TestArrangeDepth(win, project, &stack);
     TestRippleDelete(win, project, &stack);
     TestArrangeTracks(win, project, &stack);

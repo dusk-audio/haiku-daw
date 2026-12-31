@@ -34,6 +34,9 @@ void ScaleClip(Clip& c, double ratio) {
     c.sourceOffset  = ScaleFrame(c.sourceOffset, ratio);
     c.fadeInFrames  = ScaleFrame(c.fadeInFrames, ratio);
     c.fadeOutFrames = ScaleFrame(c.fadeOutFrames, ratio);
+    // `stretchRatio` and `pitchSemis` are deliberately NOT scaled: a tempo map
+    // or a sample-rate change rescales the timeline (frames), not the
+    // dimensionless ratio or the transposition in semitones.
 }
 
 void ScaleMidiClip(MidiClip& c, double ratio) {

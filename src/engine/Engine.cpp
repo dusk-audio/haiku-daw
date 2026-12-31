@@ -118,13 +118,17 @@ TrackStream::TrackStream(TrackId track, const std::string& path,
                          bool audible, Frame seekProjectDelta, float outputRate,
                          Frame fadeIn, Frame fadeOut, float clipGain,
                          FadeShape fadeInShape, FadeShape fadeOutShape,
-                         StreamLoopRange loop, double stretchRatio)
+                         StreamLoopRange loop, StretchStage stage)
     : fTrackId(track), fPath(path), fStart(startFrame), fLength(lengthFrames),
       fSourceOffset(sourceOffset), fSeekDelta(seekProjectDelta),
       fOutputRate(outputRate), fFadeIn(fadeIn), fFadeOut(fadeOut),
       fFadeInShape(fadeInShape), fFadeOutShape(fadeOutShape),
       fClipGain(clipGain), fLoop(loop), fRing(kRingFloats),
-      fStretchRatio(stretchRatio > 0.0 ? stretchRatio : 1.0) {
+      fStage(stage),
+      fStretchRatio(stage.ratio > 0.0
+                        ? stage.ratio / (stage.rateFactor > 0.0
+                                             ? stage.rateFactor : 1.0)
+                        : 1.0) {
     float gl, gr;
     EqualPowerGains(gain, pan, &gl, &gr);
     fGainL.store(gl);
@@ -163,16 +167,19 @@ status_t TrackStream::Open() {
         return B_ERROR;
 
     const float srcRate = fSource->FrameRate();
-    fResampler.reset(new Resampler(srcRate, fOutputRate));
+    // Reading the source `rateFactor` times faster is what transposes the clip
+    // (package 64): the resampler is told the source is that much faster, so
+    // its output-rate frames advance through the file at P samples per frame.
+    fResampler.reset(new Resampler(srcRate * fStage.rateFactor, fOutputRate));
 
-    // The stretch stage, when the clip is stretched. Built here, once, off the
-    // audio thread — the stretcher allocates its window and its input history
-    // in Prepare and never again, so the disk thread only does arithmetic (and
-    // the RT callback never runs any of it: the ring still holds one output
-    // frame per timeline frame).
-    if (fStretchRatio != 1.0) {
+    // The stretch stage, when the clip is stretched or pitched. Built here,
+    // once, off the audio thread — the stretcher allocates its window and its
+    // input history in Prepare and never again, so the disk thread only does
+    // arithmetic (and the RT callback never runs any of it: the ring still
+    // holds one output frame per timeline frame).
+    if (fStage.needed) {
         fStretcher.reset(new Stretcher);
-        fStretcher->Prepare((double)fOutputRate, 2, fStretchRatio);
+        fStretcher->Prepare((double)fOutputRate, 2, fStage.ratio);
         fStretchIn.reserve(16384 * 2);
         fStretchOut.resize((size_t)fStretcher->HopFrames() * 2 * 4);
     }
@@ -382,7 +389,12 @@ void TrackStream::SeekToPass() {
         const Frame want = fCursor.lo - fStart;              // clip-relative frame
         const Frame warm = fStretcher->WarmupFrames();
         const Frame from = want > warm ? want - warm : 0;
-        const int64_t p = (int64_t)std::llround((double)from / fStretchRatio);
+        // The stretcher's input position: the stage ratio is r * P (timeline
+        // frames per resampled frame), so the transport's `from` maps there.
+        const int64_t p = (int64_t)std::llround((double)from / fStage.ratio);
+        // The SOURCE frame for that timeline position divides by the clip's own
+        // ratio r = stage.ratio / P: the pitch factor cancels out of the source
+        // span (read P times faster, stretched back by r * P).
         fSource->Seek(PassSourceFrame(fSourceOffset, fStart, fStart + from,
                                       fSource->FrameRate(), fOutputRate,
                                       fStretchRatio));
@@ -390,14 +402,15 @@ void TrackStream::SeekToPass() {
         fStretcher->Reset(p);
         fStretchDrop = want - fStretcher->OutputIndex();
         if (fStretchDrop < 0) fStretchDrop = 0;
-        // The source this pass may consume, in output-rate frames: from the
-        // reset point (a little before the pass) to the pass's last frame. The
-        // stretcher reads silence past it, so a stretched clip plays the
-        // material it references and nothing a trim cut away — the same span
-        // the exporter consumes, which is what keeps a bounce and playback
-        // agreeing about a clip's content.
+        // The source this pass may consume, in resampled (output-rate) frames:
+        // from the reset point (a little before the pass) to the pass's last
+        // frame, divided by the stage ratio r * P. The stretcher reads silence
+        // past it, so a stretched or pitched clip plays the material it
+        // references and nothing a trim cut away — the same span the exporter
+        // consumes, which is what keeps a bounce and playback agreeing about a
+        // clip's content.
         const Frame outEnd = fCursor.lo + fCursor.Frames() - fStart;
-        fStretchSpan = (int64_t)std::llround((double)outEnd / fStretchRatio) - p;
+        fStretchSpan = (int64_t)std::llround((double)outEnd / fStage.ratio) - p;
         if (fStretchSpan < 0) fStretchSpan = 0;
         fStretchFed    = 0;
         fStretchFlushed = false;
@@ -2045,7 +2058,7 @@ std::unique_ptr<Engine::Graph> Engine::BuildGraph(const BuildRequest& req,
                 c.sourceOffset, t.gain, t.pan, audible, seekDelta,
                 g.fOutputRate, fades[ci].fadeIn, fades[ci].fadeOut, c.gain,
                 fades[ci].inShape, fades[ci].outShape, streamLoop,
-                ClipStretchRatio(c));
+                ClipStretchStage(c));
             if (s->Open() != B_OK || !s->Valid()) {
                 fprintf(stderr, "Engine: skipping clip '%s'\n",
                         c.sourcePath.c_str());

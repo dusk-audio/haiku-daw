@@ -206,6 +206,14 @@ Audio tracks stream from disk, not RAM (a DAW can't hold hours of audio in
   stays the timeline length and the source consumed is `lengthFrames / ratio`,
   which is also the span the exporter and the UI's stretch drag derive
   everything from.
+- **Pitch-shift composes the same stage** (package 64): `ClipStretchStage`
+  (`model/ClipStretch.h`) is the one function the engine and the exporter call.
+  It reports `needed`, a `rateFactor = 2^(semitones/12)` and `ratio = r * P`.
+  The resampler is told the source is `rateFactor` times faster (which
+  transposes it) and the stretcher is prepared with `r * P` (which restores the
+  timeline length); the source span is `lengthFrames / r`, unchanged, because
+  the pitch cancels out of it. At 0 semitones and no stretch `needed` is false,
+  which is the unchanged fast path.
 
 ---
 

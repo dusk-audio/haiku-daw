@@ -73,8 +73,10 @@ inline int64_t ToOut(Frame projFrame, double scale) {
 // stereo buffer, stopping once `maxOutFrames` output frames are available (0 =
 // no limit). Bounding the decode keeps a 2 s clip cut from a 1 h file from
 // decoding — and buffering — the whole hour. Returns out.size()/2.
+// `rateFactor` scales the resampler's INPUT rate: the source is read that much
+// faster, which is what transposes the clip (package 64).
 size_t DecodeClip(const Clip& c, double outRate, std::vector<float>& out,
-                  int64_t maxOutFrames = 0) {
+                  int64_t maxOutFrames = 0, double rateFactor = 1.0) {
     out.clear();
     WavSource src;
     if (!src.Open(c.sourcePath))
@@ -87,7 +89,7 @@ size_t DecodeClip(const Clip& c, double outRate, std::vector<float>& out,
     // linear interpolator's images fold back at only -10..-20 dB while this one
     // holds its stopband ~90 dB down. Same interface, so nothing else changes.
     // The live monitor path keeps the linear one (Engine).
-    SincResampler rs(src.FrameRate(), outRate);
+    SincResampler rs(src.FrameRate() * rateFactor, outRate);
     const float* chunk = nullptr;
     size_t frames = 0;
     while (src.ReadChunk(&chunk, &frames)) {
@@ -101,13 +103,15 @@ size_t DecodeClip(const Clip& c, double outRate, std::vector<float>& out,
 // The clip's material at the output rate, ready to place: frame i is what the
 // clip's timeline frame i plays.
 //
-// Unstretched, this is the decode, straight through — no stretcher is
-// constructed at all, which is what keeps an unstretched bounce byte-identical
-// to the pre-M7.2 exporter. Stretched, the decode is the clip's source SPAN
-// (lengthFrames / ratio, exactly — never more: a clip is a window into its
-// file, and the material a trim cut away must not be pulled back in) and that
-// span goes through the SAME Stretcher the live engine runs on its disk thread,
-// with the same grid, so a bounce and playback agree.
+// Unstretched and untransposed, this is the decode, straight through — no
+// stretcher is constructed at all, which is what keeps such a bounce
+// byte-identical to the pre-M7.2 exporter. Stretched or pitch-shifted, the
+// decode is the clip's source SPAN (lengthFrames / r, exactly — never more: a
+// clip is a window into its file, and the material a trim cut away must not be
+// pulled back in; the pitch cancels out of the span because the source is read
+// P times faster and stretched back by r * P) and that span goes through the
+// SAME Stretcher the live engine runs on its disk thread, with the same grid,
+// so a bounce and playback agree.
 //
 // Fewer than `outFrames` frames come back when the source runs out first; the
 // caller places what there is, as it did before (the rest of the clip's window
@@ -115,15 +119,24 @@ size_t DecodeClip(const Clip& c, double outRate, std::vector<float>& out,
 size_t ClipMaterial(const Clip& c, double outRate, int64_t outFrames,
                     std::vector<float>& out) {
     out.clear();
-    if (!ClipIsStretched(c)) {
+    // One call for both stages (model/ClipStretch.h): the engine and the
+    // exporter cannot disagree about when the stage runs or what ratio and
+    // rate factor it is given, so a bounce is playback by construction. At
+    // 0 semitones and no stretch `needed` is false and this is today's decode
+    // straight through (byte-identical).
+    const StretchStage stage = ClipStretchStage(c);
+    if (!stage.needed) {
         DecodeClip(c, outRate, out, outFrames + 64);
         return out.size() / 2;
     }
 
-    const double ratio = ClipStretchRatio(c);
+    // `ratio` is r * P and `rateFactor` is P: the decode reads the source P
+    // times faster (so its output is P times shorter and P times higher), and
+    // the stretcher's r * P restores the timeline length exactly.
+    const double ratio = stage.ratio;
     const int64_t spanSrc = (int64_t)std::llround((double)outFrames / ratio);
     std::vector<float> src;
-    DecodeClip(c, outRate, src, spanSrc + 1);
+    DecodeClip(c, outRate, src, spanSrc + 1, stage.rateFactor);
     // The stretch stage consumes the span and nothing past it. (The decoder
     // reads in chunks, so its buffer can hold a few frames more than the span;
     // they are material the clip does not reference, and they stay out.)

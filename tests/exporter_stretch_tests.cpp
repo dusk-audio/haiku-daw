@@ -276,6 +276,98 @@ int main() {
         CHECK(PeakL(v, 3 * kFileFrames, 4 * kFileFrames) < 0.001f);
     }
 
+    // --- 5. pitch-shift: transposed at the SAME timeline length -----------
+    {
+        // The reference bounce: the same 1 s clip at 0 semitones, unstretched.
+        Project p0 = ClipProject(src, kFileFrames, 0, 1.0);
+        CHECK(Bounce(p0, out));
+        int64_t frames0 = 0;
+        const std::vector<float> v0 = ReadAll(out, &frames0);
+
+        // Rising zero crossings over the steady middle (the head/tail ramps
+        // excluded so their extra crossings cannot flatter the count).
+        auto Hz = [](const std::vector<float>& v) {
+            const int64_t n = (int64_t)(v.size() / 2);
+            const int64_t a = n / 5, b = n * 4 / 5;
+            int zc = 0;
+            for (int64_t i = a + 1; i < b; i++)
+                if (v[(size_t)(i - 1) * 2] <= 0.0f
+                    && v[(size_t)i * 2] > 0.0f) zc++;
+            return (double)zc / ((double)(b - a) / SR);
+        };
+
+        // +12 semitones, through the command the UI runs.
+        Project p12 = ClipProject(src, kFileFrames, 0, 1.0);
+        {
+            CommandStack stack;
+            const TrackId tid = p12.Tracks().front().id;
+            const ClipId  cid = p12.Tracks().front().clips.front().id;
+            CHECK(stack.Execute(std::make_unique<SetClipPitchCommand>(
+                        tid, cid, 12), p12));
+            CHECK(p12.Tracks().front().clips.front().pitchSemis == 12);
+        }
+        CHECK(Bounce(p12, out));
+        int64_t frames12 = 0;
+        const std::vector<float> v12 = ReadAll(out, &frames12);
+        // The output frame count is the TIMELINE length: unchanged by pitch.
+        CHECK(frames12 == frames0);
+        const double f0 = Hz(v0), f12 = Hz(v12);
+        std::printf("    pitch: %.2f Hz -> %.2f Hz, %lld -> %lld frames\n",
+                    f0, f12, (long long)frames0, (long long)frames12);
+        CHECK(std::fabs(f0 - 440.0) < 20.0);
+        CHECK(std::fabs(f12 - 880.0) < 40.0);
+        // It still plays its material at the same level: a composition that
+        // dropped a ratio would silence the clip or window it down.
+        CHECK(PeakL(v12, 4000, frames12 - 4000) > 0.4f);
+        CHECK(std::fabs(PeakL(v12, 4000, frames12 - 4000)
+                        - PeakL(v0, 4000, frames0 - 4000)) < 0.1f);
+
+        // -12 drops the tone an octave and keeps the length too.
+        Project pm = ClipProject(src, kFileFrames, 0, 1.0);
+        pm.Tracks().front().clips.front().pitchSemis = -12;
+        CHECK(Bounce(pm, out));
+        int64_t framesM = 0;
+        const std::vector<float> vm = ReadAll(out, &framesM);
+        CHECK(framesM == frames0);
+        const double fm = Hz(vm);
+        std::printf("    -12 st: %.2f Hz\n", fm);
+        CHECK(std::fabs(fm - 220.0) < 20.0);
+
+        // Pitch composes with a stretch (r = 2.0, -12 st => P = 0.5): the
+        // clip's window is 1 s of timeline referencing 0.5 s of source, the
+        // source is read at half rate and stretched by r * P = 1.0, so the
+        // output is 1 s at 220 Hz — the source span did not change.
+        Project ps = ClipProject(src, kFileFrames, 0, 2.0);
+        ps.Tracks().front().clips.front().pitchSemis = -12;
+        CHECK(Bounce(ps, out));
+        int64_t framesS = 0;
+        const std::vector<float> vs = ReadAll(out, &framesS);
+        CHECK(framesS >= kFileFrames - 2 && framesS <= kFileFrames + 2);
+        const double fs = Hz(vs);
+        std::printf("    r=2.0, -12 st: %.2f Hz\n", fs);
+        CHECK(std::fabs(fs - 220.0) < 25.0);
+
+        // Pitched and put back to 0: the bounce is bit-identical to the
+        // unshifted reference — the stage leaves no trace once it is off.
+        Project pb = ClipProject(src, kFileFrames, 0, 1.0);
+        {
+            CommandStack stack;
+            const TrackId tid = pb.Tracks().front().id;
+            const ClipId  cid = pb.Tracks().front().clips.front().id;
+            CHECK(stack.Execute(std::make_unique<SetClipPitchCommand>(
+                        tid, cid, 12), pb));
+            CHECK(stack.Execute(std::make_unique<SetClipPitchCommand>(
+                        tid, cid, 0), pb));
+        }
+        CHECK(Bounce(pb, out));
+        int64_t framesB = 0;
+        const std::vector<float> vb = ReadAll(out, &framesB);
+        bool same = framesB == frames0;
+        for (size_t i = 0; same && i < vb.size() && i < v0.size(); i++)
+            if (vb[i] != v0[i]) same = false;
+        CHECK(same);
+    }
+
     std::remove(src.c_str());
     std::remove(out.c_str());
     std::printf("\n%d checks, %d failures\n", g_checks, g_fails);

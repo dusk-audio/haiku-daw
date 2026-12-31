@@ -10,6 +10,8 @@
 
 #include "../src/dsp/Stretch.h"
 #include "../src/model/ClipStretch.h"
+#include "../src/model/Commands.h"
+#include "../src/engine/Resampler.h"
 
 #include <cmath>
 #include <cstdio>
@@ -343,6 +345,199 @@ int main() {
         // clip can never be "stretched" at a ratio the DSP cannot do.
         f.stretchRatio = 100.0;
         CHECK(std::fabs(ClipStretchRatio(f) - kMaxStretchRatio) < 1e-12);
+    }
+
+    // --- 7. pitch-shift policy: the clamp, the factor and the composition ---
+    {
+        // The pinned range, endpoints included, and garbage on both sides.
+        CHECK(kMinPitchSemis == -12);
+        CHECK(kMaxPitchSemis == 12);
+        CHECK(ClampPitchSemis(0) == 0);
+        CHECK(ClampPitchSemis(12) == 12);
+        CHECK(ClampPitchSemis(-12) == -12);
+        CHECK(ClampPitchSemis(13) == kMaxPitchSemis);
+        CHECK(ClampPitchSemis(-13) == kMinPitchSemis);
+        CHECK(ClampPitchSemis(99) == kMaxPitchSemis);       // hand-edited file
+        CHECK(ClampPitchSemis(-99) == kMinPitchSemis);
+        CHECK(ClampPitchSemis(0x7fffffff) == kMaxPitchSemis);
+        CHECK(ClampPitchSemis((int)0x80000000u) == kMinPitchSemis);
+
+        // 2^(semis/12), exact at the three values the design pins.
+        CHECK(PitchFactor(0) == 1.0);
+        CHECK(PitchFactor(12) == 2.0);
+        CHECK(PitchFactor(-12) == 0.5);
+        CHECK(std::fabs(PitchFactor(3) - std::pow(2.0, 0.25)) < 1e-15);
+        CHECK(std::fabs(PitchFactor(-7) - std::pow(2.0, -7.0 / 12.0)) < 1e-15);
+        // Out of range through the clip read is clamped, never trusted.
+        Clip p;
+        CHECK(ClipPitchFactor(p) == 1.0);
+        p.pitchSemis = 12;
+        CHECK(ClipPitchFactor(p) == 2.0);
+        p.pitchSemis = -12;
+        CHECK(ClipPitchFactor(p) == 0.5);
+        p.pitchSemis = 99;
+        CHECK(ClipPitchFactor(p) == 2.0);
+
+        // The four combinations of (stretched? x pitched?) — and the
+        // composition: ratio = r * P, rateFactor = P, needed false ONLY for
+        // r == 1 and 0 semitones (that is the byte-exact fast path).
+        Clip c;
+        StretchStage s = ClipStretchStage(c);
+        CHECK(!s.needed);
+        CHECK(s.ratio == 1.0);
+        CHECK(s.rateFactor == 1.0);
+
+        c.pitchSemis = 12;
+        s = ClipStretchStage(c);
+        CHECK(s.needed);
+        CHECK(s.ratio == 2.0);
+        CHECK(s.rateFactor == 2.0);
+
+        c.pitchSemis = 0;
+        c.stretchRatio = 2.0;
+        s = ClipStretchStage(c);
+        CHECK(s.needed);
+        CHECK(s.ratio == 2.0);
+        CHECK(s.rateFactor == 1.0);
+
+        c.pitchSemis = 12;
+        s = ClipStretchStage(c);
+        CHECK(s.needed);
+        CHECK(s.ratio == 4.0);          // r * P = 2 * 2
+        CHECK(s.rateFactor == 2.0);
+
+        c.pitchSemis = -12;
+        c.stretchRatio = 0.5;
+        s = ClipStretchStage(c);
+        CHECK(s.needed);
+        CHECK(s.ratio == 0.25);         // r * P = 0.5 * 0.5
+        CHECK(s.rateFactor == 0.5);
+
+        // An out-of-range model value takes the same clamped stage the loader
+        // and the command give it: 99 semitones is an octave, not 99.
+        c.stretchRatio = 1.0;
+        c.pitchSemis = 99;
+        s = ClipStretchStage(c);
+        CHECK(s.needed);
+        CHECK(s.ratio == 2.0);
+        CHECK(s.rateFactor == 2.0);
+
+        // A ratio a rounding away from 1 with 0 semitones is still "no stage".
+        c.pitchSemis = 0;
+        c.stretchRatio = 1.0 + 1e-9;
+        CHECK(!ClipStretchStage(c).needed);
+        c.stretchRatio = 1.0;
+
+        // The readout the strip draws (kit-free so the UI and the test agree).
+        CHECK(ClipPitchLabel(0) == "0 st");
+        CHECK(ClipPitchLabel(3) == "+3 st");
+        CHECK(ClipPitchLabel(-2) == "-2 st");
+        CHECK(ClipPitchLabel(12) == "+12 st");
+        CHECK(ClipPitchLabel(-12) == "-12 st");
+        CHECK(ClipPitchLabel(99) == "+12 st");
+        CHECK(ClipPitchLabel(-99) == "-12 st");
+    }
+
+    // --- 8. the narrow SetClipPitchCommand -------------------------------
+    {
+        Project proj;
+        CommandStack stack;
+        stack.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "P"), proj);
+        TrackId tid = proj.Tracks().front().id;
+        Clip c;
+        c.startFrame = 1000; c.lengthFrames = 24000; c.sourceOffset = 480;
+        c.sourcePath = "a.wav"; c.stretchRatio = 1.25;
+        stack.Execute(std::make_unique<AddClipCommand>(tid, c), proj);
+        ClipId cid = proj.Tracks().front().clips.front().id;
+
+        // It touches ONLY the pitch: length, ratio, offset and start stay put
+        // (that is the difference from SetClipStretchCommand).
+        CHECK(stack.Execute(std::make_unique<SetClipPitchCommand>(tid, cid, 3), proj));
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == 3);
+        CHECK(proj.Tracks().front().clips.front().lengthFrames == 24000);
+        CHECK(proj.Tracks().front().clips.front().stretchRatio == 1.25);
+        CHECK(proj.Tracks().front().clips.front().startFrame == 1000);
+        CHECK(proj.Tracks().front().clips.front().sourceOffset == 480);
+        CHECK(stack.UndoName() == "Pitch Shift Clip");
+        stack.Undo(proj);
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == 0);
+        stack.Redo(proj);
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == 3);
+        stack.Undo(proj);
+
+        // The constructor clamps: 99 cannot reach the model or the DSP.
+        CHECK(stack.Execute(std::make_unique<SetClipPitchCommand>(tid, cid, 99), proj));
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == kMaxPitchSemis);
+        stack.Undo(proj);
+        CHECK(stack.Execute(std::make_unique<SetClipPitchCommand>(tid, cid, -99), proj));
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == kMinPitchSemis);
+        stack.Undo(proj);
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == 0);
+
+        // A wheel sweep coalesces into ONE undo step (same clip only).
+        const size_t depthBefore = stack.UndoDepth();
+        stack.Execute(std::make_unique<SetClipPitchCommand>(tid, cid, 1), proj);
+        stack.Execute(std::make_unique<SetClipPitchCommand>(tid, cid, 2), proj);
+        stack.Execute(std::make_unique<SetClipPitchCommand>(tid, cid, 3), proj);
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == 3);
+        CHECK(stack.UndoDepth() == depthBefore + 1);   // one step for the sweep
+        CHECK(stack.UndoName() == "Pitch Shift Clip");
+        stack.Undo(proj);
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == 0);
+        CHECK(stack.UndoDepth() == depthBefore);
+
+        // The stretch command carries the pitch clamped, too.
+        stack.Execute(std::make_unique<SetClipStretchCommand>(tid, cid, 48000, 2.0, 99), proj);
+        CHECK(proj.Tracks().front().clips.front().pitchSemis == kMaxPitchSemis);
+        CHECK(proj.Tracks().front().clips.front().stretchRatio == 2.0);
+    }
+
+    // --- 9. the composition itself: resample by P, then stretch by r * P ----
+    {
+        // The engine's own chain (Resampler -> Stretcher) at +12 semitones:
+        // 1 second of 440 Hz becomes 1 second of 880 Hz. This is the math the
+        // engine and the exporter both run; if the composition were wrong in
+        // either ratio the length or the frequency would move.
+        const double SR = 48000.0;
+        std::vector<float> src = Sine(SR, 440.0, 1.0, 0.5f);
+        Clip c;
+        c.lengthFrames = (Frame)src.size();
+        c.pitchSemis = 12;
+        const StretchStage stage = ClipStretchStage(c);
+        CHECK(stage.needed);
+        CHECK(stage.rateFactor == 2.0);
+        CHECK(stage.ratio == 2.0);
+
+        Resampler rs(SR * stage.rateFactor, SR, /*channels=*/1);
+        std::vector<float> mid;
+        rs.Process(src.data(), src.size(), mid);
+        CHECK(mid.size() >= 23000 && mid.size() <= 24000);   // P times shorter
+
+        Stretcher st;
+        st.Prepare(SR, 1, stage.ratio);
+        st.Reset(0);
+        std::vector<float> out = Render(st, mid, 0, 512, 384);
+        // The timeline length comes back (within one synthesis hop of 1 s).
+        const int kHop = st.HopFrames();
+        CHECK((int)out.size() >= (int)src.size() - 2 * kHop);
+        CHECK((int)out.size() <= (int)src.size() + 2 * kHop);
+
+        // ... at double the pitch: count rising zero crossings over the steady
+        // middle (the head/tail hops excluded so their ramps cannot flatter it).
+        const size_t a = out.size() / 5, b = out.size() * 4 / 5;
+        int zc = 0;
+        for (size_t i = a + 1; i < b; i++)
+            if (out[i - 1] <= 0.0f && out[i] > 0.0f) zc++;
+        const double hz = (double)zc / (((double)(b - a)) / SR);
+        CHECK(std::fabs(hz - 880.0) < 25.0);
+
+        // And the pitch composes with a stretch: r = 2.0 (half speed) and +12
+        // is ratio 4.0 over the same source span, so the output is twice as
+        // long as the clip's span at the transposed pitch.
+        c.stretchRatio = 2.0;
+        const StretchStage both = ClipStretchStage(c);
+        CHECK(both.ratio == 4.0);
+        CHECK(both.rateFactor == 2.0);
     }
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_fails);

@@ -464,8 +464,11 @@ All of these have landed, which is what the 1.0 section above records:
 - **Snapshots + autosave** ✅ — autosave and crash recovery (Phase H).
   *Later:* named snapshots.
 - **Basic monitor section** ✅ — master dim / mono / solo-safe.
-- **Time-stretch / pitch-shift** — the stretch half is ✅ (M7.2, WSOLA on the
-  disk thread and in the exporter); pitch-shift is still out.
+- **Time-stretch / pitch-shift** ✅ — stretch is M7.2 (WSOLA on the disk thread
+  and in the exporter); pitch-shift is package 64: a clip's ±12 semitones read
+  the source faster by 2^(semitones/12) and hand the same stretcher the
+  composed ratio, so it transposes at the same timeline length (and a bounce
+  matches playback by construction).
 
 ### Deliberately skipped (for now — low value here or out of scope)
 

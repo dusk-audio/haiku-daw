@@ -109,7 +109,8 @@ public:
     // parameter: the one-argument form reads the event's, and CursorFor passes
     // the state it was handed (a caller that asks for the Alt variant must get
     // the Alt answer, not whatever the keyboard happens to be doing).
-    enum class Zone { None, Body, TrimLeft, TrimRight, FadeIn, FadeOut, Gain, Slip };
+    enum class Zone { None, Body, TrimLeft, TrimRight, FadeIn, FadeOut, Gain, Slip,
+                      Pitch };
     struct Hit {
         int     lane  = -1;                    // track index, -1 = none
         TrackId track = kInvalidTrackId;
@@ -172,6 +173,15 @@ public:
     void  ToggleClipMute(TrackId track, ClipId clip, bool midi);
     void  NextClipColour(TrackId track, ClipId clip);
     void  SetClipFadeShapeAt(TrackId track, ClipId clip, FadeShape shape);
+
+    // Clip pitch-shift (package 64). The strip's field, its wheel/drag, and
+    // the clip menu's entries all run SetClipPitchAt, which is the one place a
+    // pitch edit becomes a SetClipPitchCommand. ClipPitchFieldRect is the
+    // field's own rect (invalid when the clip is too narrow to hold it), read
+    // by the drawing, the hit test and the functional test so they cannot
+    // disagree about where it is.
+    void  SetClipPitchAt(TrackId track, ClipId clip, int semis);
+    BRect ClipPitchFieldRect(TrackId track, ClipId clip) const;
 
     // Keyboard nudge (`,` `.`): move the selection by one grid step, `dir`
     // -1/+1. No-op without a selection.
@@ -466,6 +476,12 @@ private:
     void UpdateHover(BPoint where, uint32 mods, uint32 transit);
     void ApplyCursor(Pointer p);
     void SetTip(const char* text);      // tooltip, only when it changes
+    // The clip badge row's one layout (package 64): the pitch field, the stretch
+    // ratio and the mute badge, right-aligned inside a clip's name strip. The
+    // drawing, the hit test and the pitch rect read this one answer.
+    struct ClipBadges { BRect pitch, stretch, mute; };
+    ClipBadges ClipBadgeLayout(const BRect& block, const Clip& c) const;
+    bool ClipPitchAt(BPoint where, TrackId* track, ClipId* clip) const;
     Hit     fHover;                     // what is under the cursor
     BPoint  fHoverPos{ -1.0f, -1.0f };
     bool    fHoverValid  = false;
@@ -538,9 +554,9 @@ private:
     // the whole gesture is a single clean undo step.
     enum class Drag { None, Gain, Pan, Clip, ClipResize, ClipResizeLeft,
                       ClipFadeIn, ClipFadeOut,
-                      ClipGain, Note, NoteResize, NoteVelocity, RulerLoop,
-                      RulerPunch, Pencil, Slip, RangeSelect, LaneResize,
-                      Marker, ClipStretch };
+                      ClipGain, ClipPitch, Note, NoteResize, NoteVelocity,
+                      RulerLoop, RulerPunch, Pencil, Slip, RangeSelect,
+                      LaneResize, Marker, ClipStretch };
     void  PreviewDrag(BPoint where);   // apply the dragged value for feedback
     int   PitchAt(BRect lane, float y) const;   // y -> MIDI pitch
     Drag    fDrag      = Drag::None;
@@ -548,6 +564,13 @@ private:
     int     fDragLane  = -1;
     float   fDragOrig  = 0.0f;         // gain/pan value at drag start, for undo
     float   fDragGrabY = 0.0f;         // cursor y at drag start (pan knob = vertical)
+
+    // Clip pitch field (package 64): the pitch at a drag's start (so the whole
+    // drag commits ONE command), and the wheel's fine-step remainder (Shift =
+    // fine: a quarter of a semitone per notch, accumulated to a whole one).
+    int     fDragPitchOrig   = 0;
+    ClipId  fPitchWheelClip  = kInvalidClipId;
+    float   fPitchWheelAccum = 0.0f;
 
     // Clip drag state.
     ClipId  fDragClip        = kInvalidClipId;
