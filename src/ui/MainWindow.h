@@ -85,6 +85,12 @@ constexpr uint32 MSG_SAVE_AS          = 'svas';   // File > Save As (always a pa
 constexpr uint32 MSG_SAVE_REF         = 'svrf';   // from the save file panel
 constexpr uint32 MSG_OPEN_REF         = 'oprf';   // from the open file panel
 constexpr uint32 MSG_RELINK_REF       = 'rlkr';   // from the Locate… walk's panel
+// File > Cleanup Unused Media… / Archive Project…: file operations on the
+// project's folder, not model edits (nothing on the undo stack). Public ids so
+// the functional tests post exactly what the menu posts.
+constexpr uint32 MSG_CLEANUP_MEDIA    = 'clnm';
+constexpr uint32 MSG_ARCHIVE_PROJECT  = 'arch';
+constexpr uint32 MSG_ARCHIVE_REF      = 'arcr';   // from the Archive Project folder panel
 // The full Edit menu (M2.4). The timeline owns the range and the clipboard, so
 // the window routes these to it. Public ids: the functional tests post exactly
 // what the menu posts.
@@ -368,6 +374,12 @@ private:
     void RelinkNext();
     void FinishRelink();
     void ForgetRecent(const std::string& path);     // ... a file that vanished
+    // File > Cleanup Unused Media… / Archive Project… These are FILE operations
+    // on the project's folder, so nothing here touches the model or the undo
+    // stack; the decisions themselves are kit-free (model/MediaCleanup.h).
+    void CleanupUnusedMedia();
+    void OpenArchivePanel();                       // the folder chooser
+    void ArchiveProjectTo(const std::string& destinationDir);
     void RebuildRecentMenu();
     // Ask about unsaved changes before an action that would drop them (Quit,
     // Open, New). True = the caller may proceed. Save flushes the editors
@@ -676,6 +688,10 @@ private:
     BFilePanel*               fImportPanel = nullptr;
     BFilePanel*               fMidiImportPanel = nullptr;
     BFilePanel*               fMidiExportPanel = nullptr;
+    BFilePanel*               fArchivePanel = nullptr;   // the archive folder chooser
+    // Where the last archive went: the panel starts there, and a first run
+    // starts at the project's own folder (where the media already is).
+    std::string               fArchiveDir;
     BMenuItem*                fMetItem = nullptr;   // Audio > Metronome toggle
     BMenuItem*                fDimItem = nullptr;   // monitor dim toggle
     BMenuItem*                fMonoItem = nullptr;  // monitor mono toggle

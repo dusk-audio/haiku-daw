@@ -37,6 +37,7 @@ add_library(daw_model
     src/model/Commands.cpp
     src/model/PeakCache.cpp     # kit-free min/max waveform envelope
     src/model/ProjectIO.cpp     # kit-free project save/load
+    src/model/MediaCleanup.cpp  # kit-free unused-media + archive planning
     src/model/Automation.cpp    # kit-free breakpoint automation lanes
     src/model/RegionOps.cpp     # kit-free clip region DSP (peak/reverse/silence)
     src/model/RegionJobs.cpp    # the region ops + freeze as worker-thread jobs (M4.4)
@@ -598,6 +599,13 @@ add_test(NAME recordplan_tests COMMAND recordplan_tests)
 add_executable(appsettings_tests tests/appsettings_tests.cpp)
 target_link_libraries(appsettings_tests PRIVATE daw_model)
 add_test(NAME appsettings_tests COMMAND appsettings_tests)
+
+# Cleanup Unused Media / Archive Project: the two kit-free rules behind the File
+# menu commands (which files in the project's folder no clip uses; what an
+# archive copies where), exercised against a real fixture folder.
+add_executable(media_cleanup_tests tests/media_cleanup_tests.cpp)
+target_link_libraries(media_cleanup_tests PRIVATE daw_model)
+add_test(NAME media_cleanup_tests COMMAND media_cleanup_tests)
 
 # Project Settings (M3.6): the meter/notes commands and their round trip, the
 # timeline rescale a sample-rate change performs (against every frame-bearing

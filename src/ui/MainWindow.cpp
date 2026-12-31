@@ -51,6 +51,7 @@
 #include "../model/MidiOps.h"
 #include "../model/RecordPlan.h"
 #include "../model/TakeNames.h"
+#include "../model/MediaCleanup.h"      // unused media + archive planning
 
 #include <GroupView.h>
 #include <LayoutBuilder.h>
@@ -65,6 +66,7 @@
 #include <FindDirectory.h>
 #include <kernel/image.h>   // B_APP_IMAGE_SYMBOL (the template lookup, M3.7)
 #include <Entry.h>
+#include <Node.h>       // B_DIRECTORY_NODE (the archive folder panel)
 #include <Directory.h>   // create_directory (stems folder)
 #include <FilePanel.h>
 #include <Menu.h>
@@ -432,6 +434,12 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     fileMenu->AddItem(new ThemedMenuItem("Export WAV" B_UTF8_ELLIPSIS, new BMessage(MSG_EXPORT)));
     fileMenu->AddItem(new ThemedMenuItem("Export Stems" B_UTF8_ELLIPSIS, new BMessage(MSG_EXPORT_STEMS)));
     fileMenu->AddItem(new ThemedMenuItem("Export MIDI" B_UTF8_ELLIPSIS, new BMessage(MSG_EXPORT_MIDI)));
+    // Two housekeeping commands on the project's FOLDER, not the model: they
+    // remove audio no clip uses and copy the project + its media elsewhere.
+    fileMenu->AddItem(new ThemedMenuItem("Cleanup Unused Media" B_UTF8_ELLIPSIS,
+                                         new BMessage(MSG_CLEANUP_MEDIA)));
+    fileMenu->AddItem(new ThemedMenuItem("Archive Project" B_UTF8_ELLIPSIS,
+                                         new BMessage(MSG_ARCHIVE_PROJECT)));
     fileMenu->AddSeparatorItem();
     // Project Settings… (M3.6): the project's own rate, tempo, meter and notes.
     fileMenu->AddItem(new ThemedMenuItem("Project Settings" B_UTF8_ELLIPSIS,
@@ -2519,6 +2527,22 @@ void MainWindow::MessageReceived(BMessage* msg) {
             }
             break;
         }
+        case MSG_CLEANUP_MEDIA:
+            CleanupUnusedMedia();
+            break;
+        case MSG_ARCHIVE_PROJECT:
+            OpenArchivePanel();
+            break;
+        case MSG_ARCHIVE_REF: {
+            // A folder panel in directory mode sends the chosen folder as a
+            // ref -- the same shape Preferences' ChooseDir reads.
+            entry_ref ref;
+            if (msg->FindRef("refs", &ref) == B_OK) {
+                BPath path(&ref);
+                if (path.InitCheck() == B_OK) ArchiveProjectTo(path.Path());
+            }
+            break;
+        }
         case MSG_PULSE: {
             // Is a Stop's meter decay still running? (package 52)
             const bool decaying = system_time() < fMeterDecayUntil;
@@ -3990,6 +4014,173 @@ void MainWindow::ReportError(const char* title, const std::string& detail) {
     a->Go(nullptr);
 }
 
+
+// --- File > Cleanup Unused Media… / Archive Project… ------------------------
+//
+// Both are FILE operations on the project's folder, not model edits: no clip
+// changes, so nothing goes on the undo stack and nothing is marked dirty. What
+// to delete and what to copy is decided kit-free (model/MediaCleanup.h); this
+// half only asks, and then acts on exactly the list it was handed.
+
+// The leaf of a folder path ("/a/b/" -> "b"), for the status line.
+static std::string FolderLeaf(const std::string& path) {
+    const std::string norm = NormalizePath(path);
+    const size_t slash = norm.find_last_of('/');
+    if (slash == std::string::npos || slash + 1 >= norm.size()) return norm;
+    return norm.substr(slash + 1);
+}
+
+// Delete the audio files sitting in the project's folder that no clip names.
+// The list is computed BEFORE the question (so the alert names the files the
+// user is agreeing to lose) and deleted exactly as computed: nothing outside
+// that list is ever touched.
+void MainWindow::CleanupUnusedMedia() {
+    if (!fDoc.HasPath()) {
+        // Without a saved project there is no "project's folder" to clean, and
+        // guessing one (the import's folder, the settings folder) would offer
+        // to delete files that have nothing to do with this session.
+        ReportError("Cleanup Unused Media",
+                    "Save the project first: the cleanup looks in the project's "
+                    "own folder for audio files no clip uses.");
+        return;
+    }
+    const std::string projectPath = fDoc.Path();
+    const std::string dir = DirOfPath(projectPath.c_str());
+    const std::vector<std::string> unused =
+        UnreferencedAudioFiles(*fProject, projectPath, dir);
+    if (unused.empty()) {
+        ReportError("Cleanup Unused Media",
+                    "No unused audio files in " + dir + ".");
+        return;
+    }
+
+    std::string text = std::to_string(unused.size())
+                     + (unused.size() == 1 ? " unused audio file in\n"
+                                           : " unused audio files in\n")
+                     + dir + ":\n\n";
+    const size_t kShown = 8;   // enough to recognise the take, not a file list
+    for (size_t i = 0; i < unused.size(); i++) {
+        if (i == kShown) {
+            text += "  ...and " + std::to_string(unused.size() - kShown)
+                  + " more\n";
+            break;
+        }
+        text += "  " + FolderLeaf(unused[i]) + "\n";
+    }
+    text += "\nDelete them? This cannot be undone.";
+
+    BAlert* a = new ThemedAlertWindow("Cleanup Unused Media", text.c_str(),
+                                      "Delete", "Cancel", nullptr,
+                                      B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+    // Cancel is the escape choice: deleting is the one thing here nobody can
+    // take back, so Enter is the deliberate press.
+    a->SetShortcut(1, B_ESCAPE);
+    if (a->Go() != 0) return;
+
+    int removed = 0;
+    std::string failed;
+    for (const std::string& path : unused) {
+        // remove() is unlink(): it removes the file itself, never what a link
+        // points at -- and only these paths, which came out of the folder.
+        if (std::remove(path.c_str()) == 0) removed++;
+        else {
+            if (!failed.empty()) failed += "\n";
+            failed += "  " + FolderLeaf(path);
+        }
+    }
+    if (!failed.empty()) {
+        ReportError("Cleanup Unused Media",
+                    "Could not delete:\n" + failed);
+    }
+    char msg[64];
+    std::snprintf(msg, sizeof(msg), "Removed %d unused file%s", removed,
+                  removed == 1 ? "" : "s");
+    SetTransportStatus(msg);
+}
+
+// The archive's folder chooser: a directory-mode panel, titled for what it is
+// doing (the same shape Preferences' ChooseDir uses).
+void MainWindow::OpenArchivePanel() {
+    if (!fDoc.HasPath()) {
+        ReportError("Archive Project",
+                    "Save the project first: the archive copies the project "
+                    "file and the media its clips use.");
+        return;
+    }
+    if (!fArchivePanel) {
+        BMessenger to(this);
+        // B_DIRECTORY_NODE: the panel picks a folder and sends its ref, which
+        // is what MSG_ARCHIVE_REF reads.
+        fArchivePanel = new BFilePanel(B_OPEN_PANEL, &to, NULL, B_DIRECTORY_NODE,
+                                       false, new BMessage(MSG_ARCHIVE_REF),
+                                       NULL, false, true);
+    }
+    // Start where the last archive went; a first run starts at the project's
+    // own folder, where the media it would copy already lives.
+    const std::string start = fArchiveDir.empty()
+                            ? DirOfPath(fDoc.Path().c_str()) : fArchiveDir;
+    if (!start.empty()) fArchivePanel->SetPanelDirectory(start.c_str());
+    ShowPanel(fArchivePanel, "Archive Project");
+}
+
+// Copy the project file and every media file its clips reference into
+// `destinationDir`, keeping the relative layout. The plan is the kit-free
+// ArchivePlan's; this only carries it out and says how it went.
+void MainWindow::ArchiveProjectTo(const std::string& destinationDir) {
+    const std::string projectPath = fDoc.Path();
+    if (projectPath.empty()) {
+        ReportError("Archive Project",
+                    "Save the project first: the archive copies the project "
+                    "file and the media its clips use.");
+        return;
+    }
+    // Archiving onto the project's own folder would copy every file onto
+    // itself -- the project file first, truncating the real one.
+    const std::string projectDir = DirOfPath(projectPath.c_str());
+    if (NormalizePath(destinationDir) == NormalizePath(projectDir)) {
+        ReportError("Archive Project",
+                    "The archive needs a folder other than the project's own:\n"
+                    + projectDir);
+        return;
+    }
+
+    const std::vector<ArchiveCopy> plan =
+        ArchivePlan(*fProject, projectPath, destinationDir);
+    // The panel hands over a folder that exists; a posted message might not,
+    // and create_directory fails harmlessly on one that does.
+    create_directory(destinationDir.c_str(), 0755);
+    std::string failed;
+    for (const ArchiveCopy& copy : plan) {
+        // A relative media sub-path needs its directory made first.
+        const std::string parent = DirOfPath(copy.to.c_str());
+        if (!parent.empty() && parent != NormalizePath(destinationDir))
+            create_directory(parent.c_str(), 0755);
+        BFile src(copy.from.c_str(), B_READ_ONLY);
+        BFile dst(copy.to.c_str(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+        bool ok = src.InitCheck() == B_OK && dst.InitCheck() == B_OK;
+        char buf[64 * 1024];
+        while (ok) {
+            const ssize_t n = src.Read(buf, sizeof(buf));
+            if (n < 0) { ok = false; break; }
+            if (n == 0) break;
+            if (dst.Write(buf, (size_t)n) != n) { ok = false; break; }
+        }
+        if (!ok) {
+            if (!failed.empty()) failed += "\n";
+            failed += "  " + FolderLeaf(copy.from);
+        }
+    }
+    if (!failed.empty()) {
+        ReportError("Archive Project",
+                    "Some files could not be copied into\n" + destinationDir
+                    + ":\n" + failed + "\n\nThe archive is incomplete: the "
+                    "clips of those files will be silent in the copy.");
+        return;
+    }
+    fArchiveDir = NormalizePath(destinationDir);
+    const std::string leaf = FolderLeaf(fArchiveDir);
+    SetTransportStatus(("Archived to " + leaf).c_str());
+}
 
 // Missing media, seen once after a load. One dialog lists what is gone; Skip
 // leaves those clips silent (which is what they have always been), Locate…
