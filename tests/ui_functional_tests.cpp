@@ -10326,6 +10326,247 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_ripple_delete.h"
 #include "ui_archive.h"
 
+// --- package 62: automation write / touch / latch ---------------------------
+// Drives the real inspector fader with posted mouse messages while the
+// transport rolls: Touch must record only the held span and leave the old
+// points outside it, Write must replace the pass span, the static gain must
+// stay put (the lane is the edit), and the pass must undo in one step.
+static void TestAutomationWrite(MainWindow* win, Project& project,
+                                CommandStack* stack) {
+    HideOtherWindows(win);
+    CHECK(WaitQuiet());
+    std::printf("test_automation_write\n");
+
+    // The inspector's fader is the pinned, always-visible control we drive.
+    auto inspectorVisible = [&] {
+        bool shown = false;
+        if (win->LockWithTimeout(1000000) == B_OK) {
+            shown = win->FindView("inspector") != nullptr;
+            win->Unlock();
+        }
+        return shown;
+    };
+    if (!inspectorVisible()) {
+        win->PostMessage(MSG_TOGGLE_INSPECTOR);
+        CHECK(WaitFor([&] { return inspectorVisible(); }));
+    }
+
+    Track t = MakeMidiTrack(project, { { 60, 100, 0, 48000 * 12 } }, "aw-synth");
+    t.gain = 0.5f;
+    t.pan  = 0.0f;
+    AutomationLane oldLane;
+    oldLane.AddPoint(0, 0.25f);
+    // A value the upward drag can never record (the fader starts at 0.5), so
+    // a leaked old point is unambiguous.
+    oldLane.AddPoint(8000, 0.02f);     // inside the held span -> replaced
+    oldLane.AddPoint(300000, 0.75f);   // far past the stop -> survives
+    t.gainAuto = oldLane;
+    CHECK(LockedAddTrack(win, project, t));
+    const TrackId tid = t.id;
+    {
+        BMessage sel(kMsgTrackSelected);
+        sel.AddInt64("track", (int64)tid);
+        win->PostMessage(&sel);
+    }
+    InspectorView* iv = nullptr;
+    if (win->LockWithTimeout(1000000) == B_OK) {
+        iv = dynamic_cast<InspectorView*>(win->FindView("inspector"));
+        win->Unlock();
+    }
+    CHECK(iv != nullptr);
+    if (iv == nullptr) return;
+    CHECK(WaitFor([&] {
+        TrackId sel = kInvalidTrackId;
+        if (win->LockWithTimeout(1000000) == B_OK) {
+            sel = iv->SelectedTrack();
+            win->Unlock();
+        }
+        return sel == tid;
+    }));
+
+    auto lock = [&](const std::function<void()>& fn) {
+        if (win->LockWithTimeout(1000000) == B_OK) { fn(); win->Unlock(); }
+    };
+    auto postTo = [&](uint32 what, BPoint at, uint32 mods, int32 buttons) {
+        BPoint screen = at;
+        if (win->LockWithTimeout(1000000) == B_OK) {
+            screen = iv->ConvertToScreen(at);
+            win->Unlock();
+        }
+        BMessage m(what);
+        m.AddInt32("buttons", buttons);
+        m.AddInt32("clicks", 1);
+        m.AddInt32("modifiers", (int32)mods);
+        m.AddPoint("where", at);
+        m.AddPoint("screen_where", screen);
+        BMessenger(iv).SendMessage(&m);
+    };
+    auto trackCopy = [&] {
+        Track cur;
+        lock([&] {
+            if (const Track* p = project.FindTrack(tid)) cur = *p;
+        });
+        return cur;
+    };
+    auto playing = [&] {
+        bool p = false;
+        lock([&] { p = win->IsPlaying(); });
+        return p;
+    };
+    auto stopTransport = [&] {
+        if (!playing()) return;
+        win->PostMessage(MSG_STOP);
+        CHECK(WaitFor([&] { return !playing(); }));
+    };
+    auto setMode = [&](AutoMode m) {
+        BMessage msg(kMsgSetAutoMode);
+        msg.AddInt64("track", (int64)tid);
+        msg.AddInt32("mode", (int32)m);
+        win->PostMessage(&msg);
+    };
+    auto modeIs = [&](AutoMode want) {
+        bool ok = false;
+        lock([&] {
+            if (const Track* p = project.FindTrack(tid)) ok = p->autoMode == want;
+        });
+        return ok;
+    };
+    // Down at the grab, two upward moves with a pulse between them, release.
+    // Up increases gain; the drag never reaches the model static value (the
+    // views restore it on mouse-up) — the pass records the touch values.
+    auto dragFader = [&] {
+        BRect fader;
+        lock([&] { fader = iv->FaderRect(); });
+        if (!fader.IsValid() || fader.Height() < Themed(8.0f)) return;
+        const BPoint grab(fader.left + fader.Width() * 0.5f,
+                          fader.top + fader.Height() * 0.7f);
+        const BPoint mid(grab.x, grab.y - fader.Height() * 0.2f);
+        const BPoint top(grab.x, grab.y - fader.Height() * 0.35f);
+        postTo(B_MOUSE_DOWN, grab, 0, 1);
+        snooze(120000);
+        postTo(B_MOUSE_MOVED, mid, 0, 1);
+        snooze(120000);
+        postTo(B_MOUSE_MOVED, top, 0, 1);
+        snooze(120000);
+        postTo(B_MOUSE_UP, top, 0, 0);
+        snooze(120000);
+    };
+    auto undoRestoresOld = [&] {
+        win->PostMessage(MSG_EDIT_UNDO);
+        return WaitFor([&] {
+            bool ok = false;
+            lock([&] {
+                const Track* p = project.FindTrack(tid);
+                ok = p && p->gainAuto.Count() == 3
+                    && p->gainAuto.At(0).frame == 0
+                    && p->gainAuto.At(1).frame == 8000
+                    && p->gainAuto.At(2).frame == 300000
+                    && std::fabs(p->gainAuto.At(0).value - 0.25f) < 1e-4f
+                    && std::fabs(p->gainAuto.At(1).value - 0.02f) < 1e-4f
+                    && std::fabs(p->gainAuto.At(2).value - 0.75f) < 1e-4f;
+            });
+            return ok;
+        });
+    };
+    auto hasPointAt = [&](const AutomationLane& lane, Frame frame, float value) {
+        for (size_t i = 0; i < lane.Count(); i++)
+            if (lane.At(i).frame == frame
+                && std::fabs(lane.At(i).value - value) < 1e-3f)
+                return true;
+        return false;
+    };
+
+    bool loopWas = false;
+    Frame phWas = 0;
+    lock([&] {
+        loopWas = project.transport.loopEnabled;
+        phWas = project.transport.playhead;
+        project.transport.loopEnabled = false;
+        project.transport.playhead = 0;
+    });
+
+    // --- Touch: records only the held span, old points outside survive ------
+    setMode(AutoMode::Touch);
+    CHECK(WaitFor([&] { return modeIs(AutoMode::Touch); }));
+    // Arming with the transport stopped shows the mode and changes no value.
+    {
+        const Track cur = trackCopy();
+        CHECK(cur.gainAuto.Count() == 3);
+        CHECK(std::fabs(cur.gainAuto.ValueAt(0, 0.0f) - 0.25f) < 1e-4f);
+        CHECK(std::fabs(cur.gain - 0.5f) < 1e-4f);
+    }
+    win->PostMessage(MSG_PLAY);
+    CHECK(WaitFor([&] { return playing(); }));
+    CHECK(WaitFor([&] { return win->EnginePlayhead() > 1200; }, 8000000));
+    dragFader();
+    stopTransport();
+    {
+        const Track after = trackCopy();
+        CHECK(after.autoMode == AutoMode::Touch);
+        CHECK(std::fabs(after.gain - 0.5f) < 1e-4f);   // static value suppressed
+        CHECK(hasPointAt(after.gainAuto, 0, 0.25f));   // before the touch
+        CHECK(hasPointAt(after.gainAuto, 300000, 0.75f));  // after the stop
+        CHECK(!hasPointAt(after.gainAuto, 8000, 0.02f));   // replaced by the held span
+        float maxHeld = 0.0f;
+        for (size_t i = 0; i < after.gainAuto.Count(); i++) {
+            const AutoPoint& pt = after.gainAuto.At(i);
+            if (pt.frame > 0 && pt.frame < 300000 && pt.value > maxHeld)
+                maxHeld = pt.value;
+        }
+        CHECK(maxHeld > 0.75f);   // a recorded value followed the upward drag
+        std::string undoName;
+        lock([&] { undoName = stack->UndoName(); });
+        CHECK(undoName == "Write Automation");
+        Shot("auto-touch");
+    }
+    CHECK(undoRestoresOld());   // one undo step restores the old lane exactly
+
+    // --- Write: replaces the whole pass span, keeps what is past the stop ----
+    setMode(AutoMode::Write);
+    CHECK(WaitFor([&] { return modeIs(AutoMode::Write); }));
+    CHECK(trackCopy().gainAuto.Count() == 3);   // armed while stopped: no value changed
+    lock([&] {
+        project.transport.loopEnabled = false;
+        project.transport.playhead = 0;
+    });
+    win->PostMessage(MSG_PLAY);
+    CHECK(WaitFor([&] { return playing(); }));
+    CHECK(WaitFor([&] { return win->EnginePlayhead() > 1200; }, 8000000));
+    dragFader();
+    snooze(120000);
+    stopTransport();
+    {
+        const Track after = trackCopy();
+        CHECK(after.autoMode == AutoMode::Write);
+        CHECK(std::fabs(after.gain - 0.5f) < 1e-4f);   // static value suppressed
+        CHECK(hasPointAt(after.gainAuto, 300000, 0.75f));  // after the stop: kept
+        // The old points inside the pass span (frame 0 = 0.25, 8000 = 0.02)
+        // are gone; the lane now starts at the live control value (the static
+        // 0.5) rather than the old drawn automation.
+        CHECK(!hasPointAt(after.gainAuto, 0, 0.25f));
+        CHECK(!hasPointAt(after.gainAuto, 8000, 0.02f));
+        CHECK(std::fabs(after.gainAuto.ValueAt(0, -1.0f) - 0.5f) < 0.05f);
+        float maxSpan = 0.0f;
+        for (size_t i = 0; i < after.gainAuto.Count(); i++) {
+            const AutoPoint& pt = after.gainAuto.At(i);
+            if (pt.frame < 300000 && pt.value > maxSpan) maxSpan = pt.value;
+        }
+        CHECK(maxSpan > 0.75f);
+        Shot("auto-write");
+    }
+    CHECK(undoRestoresOld());
+
+    // Leave no armed track (later tests call Play) and restore transport state.
+    stopTransport();
+    lock([&] {
+        project.transport.loopEnabled = loopWas;
+        project.transport.playhead = phWas;
+        stack->Execute(std::make_unique<RemoveTrackCommand>(tid), project);
+    });
+    win->PostMessage(kMsgUiRefresh);
+    snooze(120000);
+}
+
 static int32 TestThread(void*) {
     // A leftover recovery file makes the window open its "Recover?" alert when
     // the window is built, and that alert BLOCKS the window thread until
@@ -10431,6 +10672,7 @@ static int32 TestThread(void*) {
     TestRegionJob(win, project);
     TestRenderFeedback(win, project, stack);   // the status line's job messages
     TestMixerStripExtras(win, project);
+    TestAutomationWrite(win, project, &stack);
     TestDockPages(win, project, &stack);
     TestFxRetargetFlush(win, project);
     TestSidechainPicker(win, project);

@@ -122,6 +122,13 @@ sort, with sends, a monitor section, and BS.1770 metering.
   via the timeline Auto box. Host + VM-verified.
 - ✅ Undo unified: fx / sends / instrument / notes / color / height edits are now
   undoable (command coalescing folds a drag into one step).
+- **B5.** ✅ Write/Touch/Latch (package 62): per-track `Track::autoMode` (Read
+  default, optional `trackauto` line), kit-free `WriteSession` (Write replaces
+  the pass span, Touch records the held span and hands back, Latch holds the
+  released value to stop), the UI-thread pass owner in `MainWindow` committing
+  one undoable step per pass, the engine write mask + fx slot skipping a lane
+  override, and the inspector mode picker. Host-tested; VM functional test
+  added in `65-auto-write-PR.md`.
 - *Deferred:* send-level automation lanes.
 
 ## Phase C — Editing depth  ✅ DONE

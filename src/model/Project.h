@@ -8,6 +8,7 @@
 #include "types.h"
 #include "Effect.h"
 #include "Automation.h"
+#include "AutoWrite.h"
 #include "TempoMap.h"
 #include "Instrument.h"
 #include "Fade.h"
@@ -234,6 +235,10 @@ struct Track {
     AutomationLane          gainAuto; // volume envelope (absolute gain; empty = static)
     AutomationLane          panAuto;  // pan envelope (absolute pan; empty = static)
     std::vector<FxAutoLane> fxAuto;   // effect-parameter automation lanes
+    // Automation write/touch/latch (62): the mode is a property of the pass,
+    // not of one lane. Read is the default and the pre-62 behaviour; the other
+    // modes are serialized on their own optional `trackauto` line.
+    AutoMode                autoMode = AutoMode::Read;
     InstrumentDesc          instrument; // voice: synth or soundfont (MIDI tracks)
     InputSource             input;    // record input (MIDI endpoint / audio in)
 

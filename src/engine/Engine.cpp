@@ -953,9 +953,21 @@ void Engine::Graph::RenderSegment(Engine& e, float* out, size_t frames,
         // Automation: drive this node's gain/pan from its lanes at the block
         // start (absolute, per block). Non-automated nodes keep their live
         // UpdateMix values. Constant across the block (fine at ~10 ms).
-        if (b.hasAuto) {
-            const float g = b.gainAuto.ValueAt(blockStart, b.statGain);
-            const float p = b.panAuto.ValueAt(blockStart, b.statPan);
+        //
+        // Write/touch/latch (62): one relaxed load; when a bit is set that
+        // parameter is being written, so its lane is skipped and the live
+        // control value (statGain/statPan, pushed by UpdateMix and overridden
+        // by the session's last value) drives the node instead. Everything
+        // else is unchanged, and the audio thread still allocates/locks
+        // nothing.
+        const uint32_t writeMask = b.writeMask.load(std::memory_order_relaxed);
+        if (b.hasAuto || writeMask != 0u) {
+            const float statG = b.statGain.load(std::memory_order_relaxed);
+            const float statP = b.statPan.load(std::memory_order_relaxed);
+            const float g = (writeMask & 1u) ? statG
+                                             : b.gainAuto.ValueAt(blockStart, statG);
+            const float p = (writeMask & 2u) ? statP
+                                             : b.panAuto.ValueAt(blockStart, statP);
             if (b.isBus) {
                 float bgl, bgr; EqualPowerGains(g, p, &bgl, &bgr);
                 b.busGainL.store(bgl, std::memory_order_relaxed);
@@ -1053,7 +1065,12 @@ void Engine::Graph::RenderSegment(Engine& e, float* out, size_t frames,
         }
         // Effect-parameter automation: set each automated param from its lane
         // at the block start before the chain processes (per block, RT-safe).
-        for (const FxAutoLane& fa : b.fxAuto) {
+        // A lane being written (fxWriteSlot) is skipped so the live value the
+        // UI pushed with SetFxParamLive drives the effect instead.
+        const int fxWrite = b.fxWriteSlot.load(std::memory_order_relaxed);
+        for (size_t fi = 0; fi < b.fxAuto.size(); fi++) {
+            if (fxWrite >= 0 && fi == (size_t)fxWrite) continue;
+            const FxAutoLane& fa = b.fxAuto[fi];
             if (fa.fxIndex < 0 || fa.fxIndex >= (int)b.fx.size()) continue;
             if (!b.fx[fa.fxIndex] || fa.lane.Count() == 0) continue;
             b.fx[fa.fxIndex]->SetParam(fa.slot, fa.lane.ValueAt(blockStart, 0.0f));
@@ -1678,6 +1695,11 @@ void Engine::UpdateMix(const Project& project) {
         const bool automated = t->gainAuto.Count() > 0 || t->panAuto.Count() > 0;
         b.trim.store(t->trim, std::memory_order_relaxed);
         b.phaseInv.store(t->phaseInvert, std::memory_order_relaxed);
+        // The live fader values: automated nodes read these as ValueAt's
+        // default (an empty lane must still follow the fader), and a write
+        // mask sends them straight to the node.
+        b.statGain.store(t->gain, std::memory_order_relaxed);
+        b.statPan.store(t->pan, std::memory_order_relaxed);
         if (t->type == TrackType::Midi) {
             b.audible.store(audible || b.liveMonitor, std::memory_order_relaxed);  // keep monitored input audible
             if (!automated) {
@@ -1693,6 +1715,24 @@ void Engine::UpdateMix(const Project& project) {
                 b.busGainR.store(bgr, std::memory_order_relaxed);
             }
         }
+    }
+}
+
+void Engine::SetAutoWriteMask(TrackId track, uint32_t mask, float liveGain,
+                              float livePan, int fxAutoLane) {
+    GraphPin pin(*this);
+    Graph* g = pin.Active();
+    if (!g) return;   // a rebuild is in flight: the next pulse re-applies it
+    for (Graph::Bus& b : g->fBuses) {
+        if (b.id != track) continue;
+        // Values first, then the mask the audio thread keys on: a block that
+        // sees the new bit also sees the value it should use (a transient the
+        // other way round would be one block of the old fader position).
+        if (mask & 1u) b.statGain.store(liveGain, std::memory_order_relaxed);
+        if (mask & 2u) b.statPan.store(livePan, std::memory_order_relaxed);
+        b.fxWriteSlot.store(fxAutoLane, std::memory_order_relaxed);
+        b.writeMask.store(mask, std::memory_order_relaxed);
+        break;
     }
 }
 
@@ -2333,12 +2373,16 @@ std::unique_ptr<Engine::Graph> Engine::BuildGraph(const BuildRequest& req,
             }
         }
         // Automation snapshot (RT-owned copy of the lanes).
-        b.statGain = t->gain;
-        b.statPan  = t->pan;
+        b.statGain.store(t->gain, std::memory_order_relaxed);
+        b.statPan.store(t->pan, std::memory_order_relaxed);
         b.gainAuto = t->gainAuto;
         b.panAuto  = t->panAuto;
         b.fxAuto   = t->fxAuto;   // effect-parameter automation (index-aligned)
         b.hasAuto  = t->gainAuto.Count() > 0 || t->panAuto.Count() > 0;
+        // A rebuild starts with no parameter being written: the UI re-sets the
+        // masks on its next pulse if a pass is still rolling.
+        b.writeMask.store(0, std::memory_order_relaxed);
+        b.fxWriteSlot.store(-1, std::memory_order_relaxed);
     }
 
     // Resolve each node's aux-send destinations to node indices (RT does no id

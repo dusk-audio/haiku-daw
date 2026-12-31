@@ -45,6 +45,9 @@ Frame TransportController::PlayRangeEnd(bool looping) const {
 void TransportController::StartPlayback() {
     if (fWin->fRecCtl.fRecMode)
         return;   // recording runs its own engine (overdub)
+    // Automation write/touch/latch (62): a restart at a (possibly new)
+    // position closes the pass it interrupts, committing what it wrote.
+    fWin->FinishAutoWritePass(fWin->CurrentAutoStopFrame());
     fWin->fRecCtl.StopIdleMonitor();   // playback owns the engine + the inputs
     // The graph is rebuilt from the current model (RT-safe: the running one is
     // never mutated) — on the engine's worker thread now. Playback begins at
@@ -120,10 +123,19 @@ void TransportController::StartPlayback() {
     e->SetMidiRoutes(fWin->fRecCtl.fMidiRoutes);   // survives every rebuild
     fPlaying = true;
     if (fWin->fTransport) fWin->fTransport->SetPlaying(true);
+    // A new pass opens with Play when any track is armed (62).
+    fWin->StartAutoWritePass(start);
     fWin->UpdatePulse();
 }
 
 void TransportController::StopPlayback(bool resumeMonitor) {
+    // Automation write/touch/latch (62): the stop frame closes any open pass
+    // and commits its lanes as one undo step. Read the engine's playhead
+    // first — the model's copy is only the last pulse's position.
+    const Frame stop = fEngine
+        ? fEngine->Playhead()
+        : (fWin->fProject ? fWin->fProject->transport.playhead : 0);
+    fWin->FinishAutoWritePass(stop);
     if (fEngine)
         fEngine->Stop();
     fPlaying = false;

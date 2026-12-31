@@ -248,6 +248,11 @@ bool ProjectIO::Save(const Project& p, const std::string& path) {
         // by luck. A project that folds nothing writes the legacy bytes.
         if (t.collapsed)
             f << "trackfold " << t.id << " 1\n";
+        // Automation write mode (62): its own optional line, written only when
+        // the track is NOT in Read (the default), so a project that never arms
+        // a track saves byte-identically to a pre-62 build's file.
+        if (t.autoMode != AutoMode::Read)
+            f << "trackauto " << t.id << " " << (int)t.autoMode << "\n";
         // Mixer strip extras (M3.4): input trim, polarity, solo group. One
         // optional line each, written only when the field is not its default,
         // addressed by track id and applied after the whole file is read (see
@@ -468,6 +473,8 @@ bool ProjectIO::Load(Project& out, const std::string& path) {
     bool tempo0Ramp = false;   // ramp flag for the frame-0 tempo
     // Track folds, applied once every track exists (see the `trackfold` case).
     std::vector<std::pair<TrackId, bool>> folded;
+    // Automation write modes (62), same by-id, applied-after rule.
+    std::vector<std::pair<TrackId, AutoMode>> autoModes;
     // Mixer strip extras (M3.4), same rule and for the same reason: addressed
     // by track id, applied after the whole file has been read, so where the
     // line sits relative to its track record cannot decide whether it survives.
@@ -620,6 +627,14 @@ bool ProjectIO::Load(Project& out, const std::string& path) {
             long long id = -1; int fold = 0;
             if (!(iss >> id >> fold)) continue;
             folded.emplace_back((TrackId)id, fold != 0);
+        }
+        else if (kw == "trackauto") {
+            // Automation write mode (62): optional (absent = Read), by track id,
+            // clamped into 0..3 like ClampStretchRatio does for the ratio. A
+            // truncated line is skipped rather than half-applied.
+            long long id = -1; int mode = 0;
+            if (!(iss >> id >> mode)) continue;
+            autoModes.emplace_back((TrackId)id, ClampAutoMode(mode));
         }
         else if (kw == "tracktrim") {
             // Optional (M3.4): absent in every older file, where the track
@@ -912,6 +927,8 @@ bool ProjectIO::Load(Project& out, const std::string& path) {
     // Track folds, now that every track record has been committed.
     for (const auto& f : folded)
         if (Track* t = p.FindTrack(f.first)) t->collapsed = f.second;
+    for (const auto& e : autoModes)
+        if (Track* t = p.FindTrack(e.first)) t->autoMode = e.second;
     // The mixer strip extras (M3.4), same place and same reason. The trim is
     // clamped here as well as in the command: a hand-edited file is input too.
     for (const auto& e : trims) {

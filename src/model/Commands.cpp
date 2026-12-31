@@ -1433,6 +1433,20 @@ void SetFxAutoLaneCommand::Undo(Project& p) {
         t->fxAuto[(size_t)fIdx].lane = fOld;
 }
 
+// --- SetAutoModeCommand -----------------------------------------------
+
+bool SetAutoModeCommand::Do(Project& p) {
+    Track* t = p.FindTrack(fTrack);
+    if (!t) return false;
+    fOld = t->autoMode;
+    t->autoMode = ClampAutoMode((int)fNew);
+    return true;
+}
+
+void SetAutoModeCommand::Undo(Project& p) {
+    if (Track* t = p.FindTrack(fTrack)) t->autoMode = fOld;
+}
+
 // --- SetFxCommand -----------------------------------------------------
 
 bool SetFxCommand::Do(Project& p) {

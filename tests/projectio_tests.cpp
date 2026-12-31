@@ -1102,6 +1102,100 @@ int main() {
         std::remove("patchstrip_tmp.dawproj");
     }
 
+    // Automation write mode (62): the optional `trackauto` line round-trips,
+    // an absent line reads as Read, an out-of-range mode clamps into 0..3, and
+    // a project that never arms a track writes NO such line (byte-identical to
+    // the pre-62 format, and stable across a load/save round trip).
+    {
+        Project a;
+        CommandStack s;
+        s.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "Armed"), a);
+        TrackId armed = a.Tracks().front().id;
+        s.Execute(std::make_unique<AddTrackCommand>(TrackType::Midi, "Idle"), a);
+        s.Execute(std::make_unique<SetAutoModeCommand>(armed, AutoMode::Touch), a);
+
+        const char* path = "trackauto_tmp.dawproj";
+        CHECK(ProjectIO::Save(a, path));
+        Project b;
+        CHECK(ProjectIO::Load(b, path));
+        CHECK(b.Tracks().size() == 2);
+        if (b.Tracks().size() == 2) {
+            CHECK(b.Tracks()[0].autoMode == AutoMode::Touch);
+            CHECK(b.Tracks()[1].autoMode == AutoMode::Read);
+        }
+        {
+            std::ifstream in(path);
+            std::string line, autoLine;
+            int autoLines = 0;
+            while (std::getline(in, line)) {
+                if (line.rfind("trackauto ", 0) == 0) {
+                    autoLines++;
+                    autoLine = line;
+                }
+            }
+            CHECK(autoLines == 1);
+            CHECK(autoLine == "trackauto 1 2");
+        }
+        std::remove(path);
+
+        // No armed track: no line at all, and a save of the loaded project is
+        // byte-for-byte the save it came from.
+        Project d;
+        CommandStack ds;
+        ds.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "One"), d);
+        ds.Execute(std::make_unique<AddTrackCommand>(TrackType::Midi, "Two"), d);
+        const char* p2 = "trackauto_none_tmp.dawproj";
+        const char* p3 = "trackauto_none2_tmp.dawproj";
+        CHECK(ProjectIO::Save(d, p2));
+        {
+            std::ifstream in(p2);
+            std::stringstream ss; ss << in.rdbuf();
+            CHECK(ss.str().find("trackauto") == std::string::npos);
+        }
+        Project e;
+        CHECK(ProjectIO::Load(e, p2));
+        CHECK(ProjectIO::Save(e, p3));
+        {
+            std::ifstream a1(p2, std::ios::binary), a2(p3, std::ios::binary);
+            std::stringstream s1, s2; s1 << a1.rdbuf(); s2 << a2.rdbuf();
+            CHECK(s1.str() == s2.str());
+        }
+        std::remove(p2);
+        std::remove(p3);
+    }
+
+    // Compat: absent line = Read; an unknown mode clamps into 0..3 rather than
+    // sticking an out-of-range enum in the model; a truncated line is skipped;
+    // a line naming an unknown track has no effect.
+    {
+        const char* path = "legacyauto_tmp.dawproj";
+        {
+            std::ofstream out(path);
+            out << "DAW 1 1\n"
+                << "sampleRate 48000\n"
+                << "tempo 120 0\n"
+                << "master 1\n"
+                << "timesig 4 4\n"
+                << "track 1 audio 1 0 0 0 0 \"One\" 0 72 0 0 0\n"
+                << "track 2 audio 1 0 0 0 0 \"Two\" 0 72 0 0 0\n"
+                << "track 3 audio 1 0 0 0 0 \"Three\" 0 72 0 0 0\n"
+                << "trackauto 9 2\n"     // unknown track id: no effect
+                << "trackauto 1 9\n"     // above the range: clamps to Latch (3)
+                << "trackauto 2 -5\n"    // below the range: clamps to Read (0)
+                << "trackauto 3\n"       // truncated: skipped
+                << "enddaw\n";
+        }
+        Project p;
+        CHECK(ProjectIO::Load(p, path));
+        CHECK(p.Tracks().size() == 3);
+        if (p.Tracks().size() == 3) {
+            CHECK(p.Tracks()[0].autoMode == AutoMode::Latch);
+            CHECK(p.Tracks()[1].autoMode == AutoMode::Read);
+            CHECK(p.Tracks()[2].autoMode == AutoMode::Read);
+        }
+        std::remove(path);
+    }
+
     std::printf("\n%d checks, %d failures\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

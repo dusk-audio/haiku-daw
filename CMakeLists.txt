@@ -530,6 +530,13 @@ add_executable(automation_tests tests/automation_tests.cpp)
 target_link_libraries(automation_tests PRIVATE daw_model)
 add_test(NAME automation_tests COMMAND automation_tests)
 
+# Automation write / touch / latch (62): the kit-free WriteSession rules, the
+# mode clamp, the undoable mode command and the exporter's agreement with the
+# committed lane.
+add_executable(autowrite_tests tests/autowrite_tests.cpp)
+target_link_libraries(autowrite_tests PRIVATE daw_model)
+add_test(NAME autowrite_tests COMMAND autowrite_tests)
+
 add_executable(routing_tests tests/routing_tests.cpp)
 target_link_libraries(routing_tests PRIVATE daw_model)
 add_test(NAME routing_tests COMMAND routing_tests)

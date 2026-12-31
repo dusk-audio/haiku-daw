@@ -11,6 +11,7 @@
 #endif
 #include "SendsWindow.h"
 #include "InstrumentWindow.h"
+#include "MainWindow.h"      // AutoWriteActive (the drag suppression rule)
 #include "../model/Commands.h"
 #include "../plugin/PluginHost.h"   // "is this insert loadable?" for the badge
 #include "TrackInputs.h"   // the shared input-choice list (header + inspector)
@@ -218,8 +219,8 @@ void InspectorView::Layout() {
     // Five sections carry a title with an instrument (four without), and the
     // Group row below Output shares its gap without one of its own.
     const float contentH = titleH * (midi ? 5 : 4)
-        + row * (midi ? 6 : 5) + Themed(kFxRowH) * fFxRows
-        + sectionGap * (midi ? 6 : 5) + gap;
+        + row * (midi ? 7 : 6) + Themed(kFxRowH) * fFxRows
+        + sectionGap * (midi ? 7 : 6) + gap;
     fSignalRange = std::max(0.0f, contentH - fSignalViewport.Height());
     fSignalScroll = std::max(0.0f, std::min(fSignalScroll, fSignalRange));
     const bool scrolling = t && fSignalRange > 0.0f;
@@ -248,7 +249,7 @@ void InspectorView::Layout() {
     fGroupR = BRect(left, y - sectionGap + gap, fieldRight,
                     y - sectionGap + gap + row);
     y = fGroupR.bottom + sectionGap;
-    title(fAutoTitleR); field(fAutoR);
+    title(fAutoTitleR); field(fAutoModeR); field(fAutoR);
 
     if (fSignalBar) {
         const BRect rail(right - barW, fSignalViewport.top, right,
@@ -395,6 +396,9 @@ void InspectorView::Draw(BRect) {
     if (t->muteGroup > 0) std::snprintf(gb, sizeof(gb), "Mute group: %d", t->muteGroup);
     else std::snprintf(gb, sizeof(gb), "Mute group: None");
     InspectorField(this, fGroupR, gb, t->muteGroup > 0, accent);
+    char mb[40];
+    std::snprintf(mb, sizeof(mb), "Automation: %s", AutoModeName(t->autoMode));
+    InspectorField(this, fAutoModeR, mb, t->autoMode != AutoMode::Read, accent);
     InspectorField(this, fAutoR, "Cycle visible lane");
 
     const size_t nfx = t->fx.size();
@@ -604,6 +608,10 @@ void InspectorView::MouseDown(BPoint where) {
         if (BWindow* w = Window()) w->PostMessage(&m);
         return;
     }
+    if (SignalHit(fAutoModeR, where)) {   // pick the automation write mode
+        PickAutoMode(id, ConvertToScreen(where));
+        return;
+    }
     if (SignalHit(fAutoR, where)) {   // cycle the timeline's automation lane mode
         if (BWindow* w = Window()) w->PostMessage(kMsgCycleAuto);
         return;
@@ -621,12 +629,14 @@ void InspectorView::MouseDown(BPoint where) {
     if (fFaderR.IsValid() && fFaderR.InsetByCopy(0.0f, -Themed(6.0f)).Contains(where)) {
         fDrag = Drag::Fader; fDragOrig = t->gain;
         fDragTrack = id; fDragStartY = where.y;
+        PostAutoTouch(Window(), (int64)id, kAutoTargetGain, -1, -1, true, t->gain);
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
         return;
     }
     if (fPanR.Contains(where)) {
         fDrag = Drag::Pan; fDragOrig = t->pan; fDragStartY = where.y;
         fDragTrack = id;
+        PostAutoTouch(Window(), (int64)id, kAutoTargetPan, -1, -1, true, t->pan);
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
         return;   // no jump: dragging changes it relative to here
     }
@@ -690,6 +700,30 @@ void InspectorView::PickOutput(TrackId id, BPoint screenAt) {
     Refresh();
     // A routing change moves the graph: the strip's ->Bus label has to follow.
     if (BWindow* w = Window()) w->PostMessage(kMsgUiRefresh);
+}
+
+// The automation write-mode picker (package 62). The mode is a persisted,
+// undoable track property, so the pick is posted to MainWindow, which runs the
+// SetAutoModeCommand and closes any pass the track had open.
+void InspectorView::PickAutoMode(TrackId id, BPoint screenAt) {
+    const Track* t = fProject ? fProject->FindTrack(id) : nullptr;
+    if (!t) return;
+    static const AutoMode kModes[4] = { AutoMode::Read, AutoMode::Write,
+                                        AutoMode::Touch, AutoMode::Latch };
+    BPopUpMenu* menu = new BPopUpMenu("automode", false, false);
+    for (AutoMode m : kModes) {
+        BMenuItem* it = new ThemedMenuItem(AutoModeName(m), NULL);
+        if (m == t->autoMode) it->SetMarked(true);
+        menu->AddItem(it);
+    }
+    BMenuItem* sel = menu->Go(screenAt, false, true);
+    const int32 pick = sel ? menu->IndexOf(sel) : -1;
+    delete menu;
+    if (pick < 0 || pick > 3) return;
+    BMessage m(kMsgSetAutoMode);
+    m.AddInt64("track", (int64)id);
+    m.AddInt32("mode", (int32)kModes[pick]);
+    if (BWindow* w = Window()) w->PostMessage(&m);
 }
 
 // The plugin browser's choice, when it was opened from an empty insert slot.
@@ -757,12 +791,16 @@ void InspectorView::MouseMoved(BPoint where, uint32, const BMessage*) {
         // and a spurious undo entry for a click that did not move.
         t->gain = delta == 0.0f ? fDragOrig
             : FaderFracToGain(GainToFaderFrac(fDragOrig) + delta);
+        PostAutoTouch(Window(), (int64)t->id, kAutoTargetGain, -1, -1, true,
+                      t->gain);
     } else if (fDrag == Drag::Pan) {
         // Vertical drag (up = right), relative to the grab point.
         const float fine = (modifiers() & B_SHIFT_KEY) ? 0.1f : 1.0f;
         float pan = fDragOrig + (fDragStartY - where.y) / Themed(100.0f) * fine;
         if (pan < -1) pan = -1; if (pan > 1) pan = 1;
         t->pan = pan;
+        PostAutoTouch(Window(), (int64)t->id, kAutoTargetPan, -1, -1, true,
+                      t->pan);
     }
     Refresh();
 }
@@ -834,13 +872,20 @@ void InspectorView::MouseUp(BPoint) {
     }
     // Restore the pre-drag value, then push ONE command (clean single undo).
     // Only when the value actually changed, so a bare click isn't a no-op undo.
+    // While an automation pass is recording this target the static value must
+    // not move: the drag was written into the lane instead (package 62).
+    MainWindow* mw = dynamic_cast<MainWindow*>(Window());
     if (mode == Drag::Fader) {
         const float g = t->gain; t->gain = fDragOrig;
-        if (g != fDragOrig)
+        PostAutoTouch(Window(), (int64)t->id, kAutoTargetGain, -1, -1, false, g);
+        if (g != fDragOrig
+            && !(mw && mw->AutoWriteActive(t->id, kAutoTargetGain)))
             fStack->Execute(std::make_unique<SetTrackGainCommand>(t->id, g), *fProject);
     } else if (mode == Drag::Pan) {
         const float p = t->pan; t->pan = fDragOrig;
-        if (p != fDragOrig)
+        PostAutoTouch(Window(), (int64)t->id, kAutoTargetPan, -1, -1, false, p);
+        if (p != fDragOrig
+            && !(mw && mw->AutoWriteActive(t->id, kAutoTargetPan)))
             fStack->Execute(std::make_unique<SetTrackPanCommand>(t->id, p), *fProject);
     }
     Refresh();

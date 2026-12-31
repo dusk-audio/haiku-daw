@@ -197,6 +197,52 @@ constexpr uint32 kMsgInputMon = 'moni';
 // (Off -> Gain -> Pan -> fx lanes). The timeline owns the mode + curve editing.
 constexpr uint32 kMsgCycleAuto = 'caut';
 
+// --- automation write / touch / latch (package 62) --------------------------
+// The target kinds mirror AutoWriteTarget::Kind in the kit-free model.
+constexpr int kAutoTargetGain = 0;
+constexpr int kAutoTargetPan  = 1;
+constexpr int kAutoTargetFx   = 2;
+
+// Any view -> MainWindow: a control that can be automation-written was
+// grabbed, dragged or released. Fields: int64 "track", int32 "target" (0 gain,
+// 1 pan, 2 fx), int32 "fx" (effect index), int32 "slot" (parameter slot),
+// bool "down", float "value" (the control's current value, in the lane's own
+// units). The main window samples this at the UI pulse — never per sample.
+constexpr uint32 kMsgAutoTouch = 'awtt';
+
+// Inspector -> MainWindow: set a track's automation write mode. Fields:
+// int64 "track", int32 "mode" (AutoMode 0..3). The window executes
+// SetAutoModeCommand so the mode is undoable and marks the project dirty.
+constexpr uint32 kMsgSetAutoMode = 'awmd';
+
+// The kMsgAutoTouch payload, built once so every view's touch messages have
+// the same shape.
+inline BMessage MakeAutoTouchMessage(int64_t track, int target, int fxIndex,
+                                     int slot, bool down, float value) {
+    BMessage m(kMsgAutoTouch);
+    m.AddInt64("track", track);
+    m.AddInt32("target", target);
+    m.AddInt32("fx", fxIndex);
+    m.AddInt32("slot", slot);
+    m.AddBool("down", down);
+    m.AddFloat("value", value);
+    return m;
+}
+
+inline void PostAutoTouch(BWindow* win, int64_t track, int target, int fxIndex,
+                          int slot, bool down, float value) {
+    if (win == nullptr) return;
+    BMessage m = MakeAutoTouchMessage(track, target, fxIndex, slot, down, value);
+    win->PostMessage(&m);
+}
+
+inline void SendAutoTouch(const BMessenger& to, int64_t track, int target,
+                          int fxIndex, int slot, bool down, float value) {
+    if (!to.IsValid()) return;
+    BMessage m = MakeAutoTouchMessage(track, target, fxIndex, slot, down, value);
+    to.SendMessage(&m);
+}
+
 // TimelineView -> MainWindow: open the MIDI editor on a region (M1.4). The
 // editor lives in the docked bottom pane; the main window decides whether it
 // is docked or popped out into its own window.

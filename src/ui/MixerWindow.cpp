@@ -998,6 +998,11 @@ void MixerStripsView::MouseDown(BPoint where) {
         fDrag = Drag::Fader; fDragStrip = i;
         fFaderGrabY = where.y;
         fFaderOrig  = master ? fMasterGain : fStrips[(size_t)i].gain;
+        if (!master) {
+            BMessage t = MakeAutoTouchMessage((int64)fStrips[(size_t)i].trackId,
+                kAutoTargetGain, -1, -1, true, fStrips[(size_t)i].gain);
+            SendIntent(t);
+        }
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
         return;   // nothing moves until the pointer does (grab-relative)
     }
@@ -1008,6 +1013,9 @@ void MixerStripsView::MouseDown(BPoint where) {
             s.pan = 0.0f; ApplyStrip(i); Invalidate(); return;
         }
         fDrag = Drag::Pan; fDragStrip = i; fPanGrabY = where.y; fPanOrig = s.pan;
+        BMessage t = MakeAutoTouchMessage((int64)s.trackId, kAutoTargetPan,
+                                          -1, -1, true, s.pan);
+        SendIntent(t);
         SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
         return;
     }
@@ -1223,7 +1231,12 @@ void MixerStripsView::MouseMoved(BPoint where, uint32 transit, const BMessage*) 
         if (frac < 0.0f) frac = 0.0f; if (frac > 1.0f) frac = 1.0f;
         const float gain = FaderFracToGain(frac);
         if (master) fMasterGain = gain;
-        else        fStrips[fDragStrip].gain = gain;
+        else {
+            fStrips[fDragStrip].gain = gain;
+            BMessage t = MakeAutoTouchMessage((int64)fStrips[fDragStrip].trackId,
+                kAutoTargetGain, -1, -1, true, gain);
+            SendIntent(t);
+        }
     } else if (fDrag == Drag::Trim) {
         // The trim knob: the pan knob's gesture, mapped over the trim scale
         // (unity at 12 o'clock), so a long drag down is silence and up is headroom.
@@ -1246,6 +1259,9 @@ void MixerStripsView::MouseMoved(BPoint where, uint32 transit, const BMessage*) 
         float p = fPanOrig + (fPanGrabY - where.y) / Themed(100) * fine;
         if (p < -1) p = -1; if (p > 1) p = 1;
         fStrips[fDragStrip].pan = p;
+        BMessage t = MakeAutoTouchMessage((int64)fStrips[fDragStrip].trackId,
+            kAutoTargetPan, -1, -1, true, p);
+        SendIntent(t);
     }
     ApplyStrip(fDragStrip);
     Invalidate();
@@ -1254,10 +1270,21 @@ void MixerStripsView::MouseMoved(BPoint where, uint32 transit, const BMessage*) 
 void MixerStripsView::MouseUp(BPoint) {
     const Drag mode = fDrag;
     const int  strip = fDragStrip;
+    // Complete a fader / pan touch before the drag state goes (package 62):
+    // the main window closes the Touch session or holds the Latch value.
+    if ((mode == Drag::Fader || mode == Drag::Pan)
+        && strip >= 0 && strip < (int)fStrips.size()) {
+        const MixerStripInfo& s = fStrips[(size_t)strip];
+        BMessage t = MakeAutoTouchMessage((int64)s.trackId,
+            mode == Drag::Fader ? kAutoTargetGain : kAutoTargetPan,
+            -1, -1, false, mode == Drag::Fader ? s.gain : s.pan);
+        SendIntent(t);
+    }
     fDrag = Drag::None;
     fDragStrip = -1;
     fSendIndex = -1;
     if (mode == Drag::Trim || mode == Drag::Send) { Invalidate(); return; }
+    if (mode == Drag::Fader || mode == Drag::Pan) { Invalidate(); return; }
     if (mode != Drag::FxSlot) return;
 
     const int from = fDragFxFrom, to = fDragFxTo;
