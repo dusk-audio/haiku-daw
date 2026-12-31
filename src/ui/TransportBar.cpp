@@ -314,21 +314,32 @@ static void DrawGlyph(BView* v, TransportButton which, BRect r, bool lit,
                         BPoint(x + dir * w, cy) };
         v->FillPolygon(p, 3);
     };
+    // Every glyph is symmetric about (cx, cy) on purpose: the button rect is
+    // the only frame a user can see, and a shape drawn from `r.left + n`
+    // drifts as soon as the button is not the width it was tuned for (the
+    // forward arrows used to end 3 px OUTSIDE their own button).
     switch (which) {
         case TransportButton::Rtz:
-            v->FillRect(BRect(r.left + 8, cy - 7, r.left + 10, cy + 7));
-            tri(r.left + 19, -1, 6, 9);
+            // |< : 3 px bar at cx-6..cx-4, then a left-pointing triangle from
+            // its base at cx+6 to its apex at cx-2. Total cx-6 .. cx+6.
+            v->FillRect(BRect(cx - 6, cy - 7, cx - 4, cy + 7));
+            tri(cx + 6, -1, 6, 8);
             break;
         case TransportButton::Rewind:
-            tri(r.left + 14, -1, 6, 8);
-            tri(r.left + 23, -1, 6, 8);
+            // Two left triangles, cx-8 .. cx-1 and cx+1 .. cx+8.
+            tri(cx - 1, -1, 6, 7);
+            tri(cx + 8, -1, 6, 7);
             break;
         case TransportButton::Forward:
-            tri(r.left + 14, 1, 6, 8);
-            tri(r.left + 23, 1, 6, 8);
+            // The mirror of Rewind: cx-8 .. cx-1 and cx+1 .. cx+8.
+            tri(cx - 8, 1, 6, 7);
+            tri(cx + 1, 1, 6, 7);
             break;
         case TransportButton::Play:
-            tri(r.left + 10, 1, 8, 11);
+            // A triangle reads centred with its CENTROID on the middle, not
+            // its bounding box: the mass sits toward the base, so the box
+            // runs from cx-4 to cx+7 (centroid cx-4 + 11/3).
+            tri(cx - 4, 1, 8, 11);
             break;
         case TransportButton::Stop:
             v->FillRect(BRect(cx - 6, cy - 6, cx + 6, cy + 6));
@@ -340,24 +351,26 @@ static void DrawGlyph(BView* v, TransportButton which, BRect r, bool lit,
             // A circular arrow. A full ring with a solid head on it reads as
             // "loop" at 22 px; the first version was an open arc whose head was
             // lost in the button, so the whole glyph read as the letter C
-            // (found by the screenshot pass).
+            // (found by the screenshot pass). The ring spans cx-7 .. cx+7
+            // (radius 6, pen 2), so the head ends on cx+7 rather than past it.
             v->SetPenSize(2.0f);
             v->StrokeEllipse(BPoint(cx, cy), 6, 6);
             v->SetPenSize(1.0f);
-            BPoint head[3] = { BPoint(cx + 8, cy - 7), BPoint(cx + 1, cy - 7),
-                               BPoint(cx + 5, cy - 1) };
+            BPoint head[3] = { BPoint(cx + 7, cy - 7), BPoint(cx, cy - 7),
+                               BPoint(cx + 4, cy - 1) };
             v->FillPolygon(head, 3);
             break;
         }
         case TransportButton::Click: {
             // The metronome: the tapered body every metronome icon has, its
             // base, and the pendulum leaning to one side. (A bare triangle read
-            // as nothing at all -- the screenshot pass.)
-            BPoint body[4] = { BPoint(cx - 6, cy + 5), BPoint(cx - 3, cy - 6),
-                               BPoint(cx + 3, cy - 6), BPoint(cx + 6, cy + 5) };
+            // as nothing at all -- the screenshot pass.) Body cy-7 .. cy+4,
+            // base to cy+7: the whole shape cy-7 .. cy+7.
+            BPoint body[4] = { BPoint(cx - 6, cy + 4), BPoint(cx - 3, cy - 7),
+                               BPoint(cx + 3, cy - 7), BPoint(cx + 6, cy + 4) };
             v->StrokePolygon(body, 4);
-            v->FillRect(BRect(cx - 8, cy + 6, cx + 8, cy + 8));
-            v->StrokeLine(BPoint(cx + 2, cy - 6), BPoint(cx - 4, cy + 3));
+            v->FillRect(BRect(cx - 8, cy + 5, cx + 8, cy + 7));
+            v->StrokeLine(BPoint(cx + 2, cy - 7), BPoint(cx - 4, cy + 2));
             break;
         }
         case TransportButton::Punch:

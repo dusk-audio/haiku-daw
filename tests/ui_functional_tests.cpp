@@ -10266,6 +10266,7 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_commercial_native.h"
 #include "ui_lv2_audio_feed.h"
 #include "ui_history.h"
+#include "ui_transport_glyphs.h"
 
 static int32 TestThread(void*) {
     // A leftover recovery file makes the window open its "Recover?" alert when
@@ -10365,6 +10366,7 @@ static int32 TestThread(void*) {
     TestMetering(win, project, stack);
     TestInputMonitor(win, project, stack);
     TestTransportBar(win, project);
+    TestTransportGlyphs(win);
     TestRegionJob(win, project);
     TestRenderFeedback(win, project, stack);   // the status line's job messages
     TestMixerStripExtras(win, project);
