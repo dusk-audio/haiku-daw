@@ -6,11 +6,13 @@
 // from a MIDI track's "Inst" header box.
 //
 // The voice is either the built-in synth (waveform + ADSR sliders) or a
-// soundfont (.sfz / .sf2). Picking a soundfont LOADS it here, on this window's
-// looper, into the process-wide SoundfontCache — never on the audio thread, and
-// never during an engine rebuild. By the time MainWindow applies the descriptor
-// the samples are already resident, so the next Play (and every loop-record
-// restart after it) only has to look the instrument up.
+// soundfont (.sfz / .sf2). Picking a soundfont starts a decode on a worker
+// thread owned by this window and fills the process-wide SoundfontCache —
+// never on the audio thread, and never during an engine rebuild. The pulse
+// applies the outcome (summary, partial warning or error), so the decode can
+// take seconds without blocking this window's looper. MainWindow only looks
+// the instrument up, so the next Play (and every loop-record restart after it)
+// does not pay for a decode.
 #pragma once
 
 
@@ -23,8 +25,13 @@
 #include <Messenger.h>
 #include <Window.h>
 
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
+
+class BMessageRunner;
 
 namespace daw {
 
@@ -66,10 +73,29 @@ private:
     void RebuildLater();
 
     // Refresh fStatus from the SoundfontCache. With allowDecode, a cache miss
-    // is decoded here — BLOCKING this window's looper for as long as it takes,
-    // behind a busy cursor. Without it, a miss just reports "not loaded"; the
-    // constructor uses that so opening the editor is always instant.
+    // starts a decode on a worker thread and returns at once; the pulse then
+    // applies the outcome through ApplyLoaded / the error text. Without it, a
+    // miss just reports "not loaded"; the constructor uses that so opening the
+    // editor is always instant.
     void LoadSoundfontNow(bool allowDecode = true);
+
+    // One off-thread decode: path + preset in, result out. The worker only
+    // fills this struct; it never touches the window.
+    struct DecodeJob;
+
+    // Apply a loaded instrument's summary to fLoadOk / fPartial / fStatus.
+    void ApplyLoaded(const LoadedInstrumentPtr& inst);
+    // Start a decode. A worker already running cannot be joined here without
+    // blocking the window, so the newest request is remembered and started by
+    // the pulse when the old worker has ended.
+    void StartDecode(const std::string& path, int preset);
+    void BeginDecode(const std::string& path, int preset, uint64_t gen);
+    bool DecodeInFlightFor(const std::string& path, int preset) const;
+    void CancelDecode();
+    // Pulse: poll the atomic result and apply it here on the looper.
+    void PollDecode();
+    void UpdateDecodePulse();
+    static void DecodeWorker(std::shared_ptr<DecodeJob> job);
 
     // Re-read the SF2's preset list (metadata only, cheap).
     void RefreshPresets();
@@ -91,6 +117,14 @@ private:
     std::string                fStatus;   // loaded summary, or the load error
     bool                       fLoadOk = false;
     bool                       fPartial = false;  // loaded, but samples dropped
+
+    BMessageRunner*            fPulse = nullptr;   // decode poll, while one runs
+    std::thread                fDecodeThread;
+    std::shared_ptr<DecodeJob> fDecodeJob;         // in flight or awaiting poll
+    bool                       fDecodePending = false;
+    std::string                fPendingPath;
+    int                        fPendingPreset = 0;
+    uint64_t                   fDecodeGen = 0;     // newest request wins
 };
 
 } // namespace daw
