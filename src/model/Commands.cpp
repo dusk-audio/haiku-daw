@@ -887,13 +887,14 @@ void SetClipFadeShapeCommand::Undo(Project& p) {
             c->fadeShape = fOld;
 }
 
-// --- RangeDeleteCommand / RangeInsertSilenceCommand (M2.4) -------------
+// --- RangeDeleteCommand / RangeInsertSilenceCommand /
+//     RangeRippleDeleteCommand (M2.4) ------------------------------------
 //
-// Both rewrite whole clip lists per track, so their exact inverse is the list
-// as it was — that is what they snapshot. `trimFade` and the split geometry
-// (left keeps the id, the right piece gets a fresh one and the source offset
-// advanced) match what Scissors/Trim already produce, so a range edit leaves
-// the same shapes a manual edit would.
+// All three range commands rewrite whole clip lists per track, so their exact
+// inverse is the list as it was — that is what they snapshot. `trimFade` and
+// the split geometry (left keeps the id, the right piece gets a fresh one and
+// the source offset advanced) match what Scissors/Trim already produce, so a
+// range edit leaves the same shapes a manual edit would.
 
 bool RangeDeleteCommand::Do(Project& p) {
     fSaved.clear();
@@ -1110,6 +1111,174 @@ bool RangeInsertSilenceCommand::Do(Project& p) {
 }
 
 void RangeInsertSilenceCommand::Undo(Project& p) {
+    for (const Saved& s : fSaved)
+        if (Track* t = p.FindTrack(s.track)) {
+            t->clips     = s.clips;
+            t->midiClips = s.midi;
+        }
+}
+
+// RangeRippleDeleteCommand: Delete Range's pass over every track, then Insert
+// Silence's ripple with the sign reversed. The clear runs first, into scratch
+// lists, because the failure rule is Delete Range's alone: a range no clip
+// intersects is not a command, and the leftward ripple of the clips that merely
+// sit after it must not turn that refusal into a mutation the stack never
+// recorded. Only once something was cleared is the ripple applied and the
+// lists committed, so Undo's snapshot of the untouched lists is exact.
+bool RangeRippleDeleteCommand::Do(Project& p) {
+    fSaved.clear();
+    const Frame len = fB - fA;
+    if (len <= 0) return false;
+    struct Rebuilt {
+        TrackId               track = kInvalidTrackId;
+        std::vector<Clip>     clips;
+        std::vector<MidiClip> midi;
+        bool                  erased = false;   // the clear changed this track
+        bool                  moved  = false;   // the ripple changed it
+    };
+    std::vector<Rebuilt> rebuilt;
+    rebuilt.reserve(p.Tracks().size());
+    bool any = false;
+
+    for (Track& t : p.Tracks()) {
+        Rebuilt rb;
+        rb.track = t.id;
+        rb.clips.reserve(t.clips.size());
+        rb.midi.reserve(t.midiClips.size());
+
+        // The clear: identical to RangeDeleteCommand's (the same split
+        // geometry, the same TrimFade rules, the same region-is-a-window
+        // rebasing for MIDI).
+        for (const Clip& c : t.clips) {
+            const Frame cs = c.startFrame;
+            const Frame ce = cs + c.lengthFrames;
+            if (c.lengthFrames <= 0
+                || RangeOverlap(cs, c.lengthFrames, fA, fB) <= 0) {
+                rb.clips.push_back(c);
+                continue;
+            }
+            rb.erased = true;
+            if (cs >= fA && ce <= fB)
+                continue;                       // wholly inside: gone
+            if (cs < fA && ce > fB) {           // covers the range: split
+                Clip left = c;
+                left.lengthFrames = fA - cs;
+                left.fadeOutFrames = TrimFade(c.fadeOutFrames, ce - fA,
+                                              left.lengthFrames);
+                rb.clips.push_back(left);
+
+                Clip right = c;
+                right.id = p.NextClipId();      // never reused; safe across undo
+                right.startFrame   = fB;
+                right.lengthFrames = ce - fB;
+                right.sourceOffset = c.sourceOffset + (fB - cs);
+                right.fadeInFrames  = TrimFade(c.fadeInFrames, fB - cs,
+                                               right.lengthFrames);
+                right.fadeOutFrames = TrimFade(c.fadeOutFrames, 0,
+                                               right.lengthFrames);
+                rb.clips.push_back(right);
+                continue;
+            }
+            if (cs < fA) {                      // straddles the start: trim
+                Clip left = c;
+                left.lengthFrames = fA - cs;
+                left.fadeOutFrames = TrimFade(c.fadeOutFrames, ce - fA,
+                                              left.lengthFrames);
+                rb.clips.push_back(left);
+                continue;
+            }
+            // Straddles the end: keep the part after the range.
+            Clip right = c;
+            right.startFrame   = fB;
+            right.lengthFrames = ce - fB;
+            right.sourceOffset = c.sourceOffset + (fB - cs);
+            right.fadeInFrames = TrimFade(c.fadeInFrames, fB - cs,
+                                          right.lengthFrames);
+            rb.clips.push_back(right);
+        }
+
+        for (const MidiClip& c : t.midiClips) {
+            const Frame cs = c.startFrame;
+            const Frame ce = cs + c.lengthFrames;
+            if (c.lengthFrames <= 0
+                || RangeOverlap(cs, c.lengthFrames, fA, fB) <= 0) {
+                rb.midi.push_back(c);
+                continue;
+            }
+            rb.erased = true;
+            if (cs >= fA && ce <= fB)
+                continue;
+            if (cs < fA && ce > fB) {
+                MidiClip left = c;
+                left.lengthFrames = fA - cs;
+                left.fadeOutFrames = TrimFade(c.fadeOutFrames, ce - fA,
+                                              left.lengthFrames);
+                rb.midi.push_back(left);
+
+                MidiClip right = c;
+                right.id = p.NextClipId();
+                right.startFrame   = fB;
+                right.lengthFrames = ce - fB;
+                RebaseMidiContent(right, fB - cs);
+                right.fadeInFrames  = TrimFade(c.fadeInFrames, fB - cs,
+                                               right.lengthFrames);
+                right.fadeOutFrames = TrimFade(c.fadeOutFrames, 0,
+                                               right.lengthFrames);
+                rb.midi.push_back(right);
+                continue;
+            }
+            if (cs < fA) {
+                MidiClip left = c;
+                left.lengthFrames = fA - cs;
+                left.fadeOutFrames = TrimFade(c.fadeOutFrames, ce - fA,
+                                              left.lengthFrames);
+                rb.midi.push_back(left);
+                continue;
+            }
+            MidiClip right = c;
+            right.startFrame   = fB;
+            right.lengthFrames = ce - fB;
+            RebaseMidiContent(right, fB - cs);
+            right.fadeInFrames = TrimFade(c.fadeInFrames, fB - cs,
+                                          right.lengthFrames);
+            rb.midi.push_back(right);
+        }
+
+        // The ripple, over what the clear left behind: everything that now
+        // starts at or after `b` moves left by the range's length, so the part
+        // of a clip that straddled `b` lands on `a` and the hole closes. A
+        // clip that started inside the range was trimmed or split above, so
+        // none of these can go negative; the clamp is the same guard the
+        // nudge keeps for a clip pushed past the timeline's start.
+        for (Clip& c : rb.clips) {
+            if (c.startFrame < fB) continue;
+            c.startFrame = std::max<Frame>(Frame(0), c.startFrame - len);
+            rb.moved = true;
+        }
+        for (MidiClip& c : rb.midi) {
+            if (c.startFrame < fB) continue;
+            c.startFrame = std::max<Frame>(Frame(0), c.startFrame - len);
+            rb.moved = true;
+        }
+
+        any |= rb.erased;
+        rebuilt.push_back(std::move(rb));
+    }
+    // Nothing was cleared: the scratch lists are dropped, the model untouched.
+    if (!any) return false;
+
+    for (Rebuilt& rb : rebuilt) {
+        if (!rb.erased && !rb.moved) continue;   // this track never changed
+        Track* t = p.FindTrack(rb.track);
+        if (!t) continue;
+        fSaved.push_back({ t->id, t->clips, t->midiClips });
+        t->clips     = std::move(rb.clips);
+        t->midiClips = std::move(rb.midi);
+    }
+    return true;
+}
+
+void RangeRippleDeleteCommand::Undo(Project& p) {
     for (const Saved& s : fSaved)
         if (Track* t = p.FindTrack(s.track)) {
             t->clips     = s.clips;

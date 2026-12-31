@@ -360,6 +360,188 @@ int main() {
         CHECK(!stack.Execute(std::make_unique<RangeInsertSilenceCommand>(5000, 5000), p));
     }
 
+    // --- RangeRippleDeleteCommand: the delete, then the gap closes ---------
+    //
+    // Delete Range's fixture, so the ripple is the only difference. Range
+    // [1400, 2400), length 1000:
+    //   id 9 [100,500)   wholly before the range  -> stays (before `a`)
+    //   id 1 [1000,1400) ends AT the range start   -> stays (before `a`)
+    //   id 2 [1500,1800) wholly inside             -> removed
+    //   id 3 [1200,1700) straddles the start       -> [1200,1400)
+    //   id 4 [2200,2600) straddles the end         -> trimmed to [2400,2600),
+    //                                                 then pulled to [1400,1600)
+    //   id 5 [1300,2500) covers it                 -> [1300,1400) + [1400,1500)
+    //   id 6 [4000,4500) after the range           -> [3000,3500), exactly b-a
+    //   midi 7 [1000,3000) covers it               -> [1000,1400) + [1400,2000)
+    //   midi 8 [5000,6000) after it                -> [4000,5000)
+    {
+        Project p;
+        const Track ta = MakeTrack(p, TrackType::Audio, "A");
+        const Track tm = MakeTrack(p, TrackType::Midi, "M");
+        AddAudioClip(p, ta.id, 9, 100, 400);
+        AddAudioClip(p, ta.id, 1, 1000, 400);
+        AddAudioClip(p, ta.id, 2, 1500, 300, 50, 60);
+        AddAudioClip(p, ta.id, 3, 1200, 500, 100, 400);
+        AddAudioClip(p, ta.id, 4, 2200, 400);
+        AddAudioClip(p, ta.id, 5, 1300, 1200, 100, 90);
+        AddAudioClip(p, ta.id, 6, 4000, 500);
+        AddRegion(p, tm.id, 7, 1000, 2000,
+                  { { 60, 100, 100, 400 },    // absolute 1100: the left half's
+                    { 62, 100, 1000, 200 } });// absolute 2000: inside the range
+        AddRegion(p, tm.id, 8, 5000, 1000, { { 64, 100, 250, 200 } });
+
+        CommandStack stack;
+        CHECK(stack.Execute(std::make_unique<RangeRippleDeleteCommand>(1400, 2400),
+                            p));
+        CHECK(stack.UndoName() == "Ripple Delete");
+
+        const Track* at = p.FindTrack(ta.id);
+        CHECK(at && at->clips.size() == 7);      // 2 gone, 5 split in two
+        // Nothing before the range moves -- neither the clip well before it nor
+        // the one that ends exactly on `a`.
+        CHECK(ClipAt(p, ta.id, 9) && ClipAt(p, ta.id, 9)->startFrame == 100
+              && ClipAt(p, ta.id, 9)->lengthFrames == 400);
+        CHECK(ClipAt(p, ta.id, 1) && ClipAt(p, ta.id, 1)->startFrame == 1000
+              && ClipAt(p, ta.id, 1)->lengthFrames == 400);
+        CHECK(ClipAt(p, ta.id, 2) == nullptr);   // wholly inside: gone
+        {
+            const Clip* c = ClipAt(p, ta.id, 3);   // straddled the start
+            CHECK(c && c->startFrame == 1200 && c->lengthFrames == 200);
+            // The fade-in is untouched; the fade-out loses the 300 frames the
+            // trim removed, exactly as Delete Range leaves it.
+            CHECK(c && c->fadeInFrames == 100 && c->fadeOutFrames == 100);
+        }
+        {
+            const Clip* c = ClipAt(p, ta.id, 4);   // straddled the end
+            CHECK(c && c->startFrame == 1400 && c->lengthFrames == 200);
+            CHECK(c && c->sourceOffset == 1000 + 200);
+        }
+        {
+            const Clip* l = ClipAt(p, ta.id, 5);   // covered it: split in two
+            CHECK(l && l->startFrame == 1300 && l->lengthFrames == 100);
+            CHECK(l && l->fadeInFrames == 100 && l->fadeOutFrames == 0);
+            // The right half landed ON `a`, flush against the left one: the
+            // range's hole is closed, not merely emptied.
+            const Clip* r = nullptr;
+            for (const Clip& c : at->clips)
+                if (c.startFrame == 1400 && c.id != 4 && c.id != 5) r = &c;
+            CHECK(r && r->lengthFrames == 100);
+            CHECK(r && r->sourceOffset == 1000 + 1100);
+        }
+        {
+            const Clip* c = ClipAt(p, ta.id, 6);   // after the range
+            CHECK(c && c->startFrame == 3000 && c->lengthFrames == 500);
+        }
+        {
+            const Track* mt = p.FindTrack(tm.id);
+            CHECK(mt && mt->midiClips.size() == 3);
+            // The region that covered the range splits the same way, its
+            // notes rebased so the music keeps its place in the window; the
+            // right half then ripples left onto `a`.
+            CHECK(mt->midiClips[0].id == 7);
+            CHECK(mt->midiClips[0].startFrame == 1000
+                  && mt->midiClips[0].lengthFrames == 400);
+            CHECK(mt->midiClips[0].notes.size() == 2);
+            CHECK(mt->midiClips[1].id != 7);
+            CHECK(mt->midiClips[1].startFrame == 1400
+                  && mt->midiClips[1].lengthFrames == 600);
+            CHECK(mt->midiClips[1].notes.size() == 2);
+            CHECK(mt->midiClips[1].notes[0].startFrame == 100 - 1400);
+            CHECK(mt->midiClips[1].notes[1].startFrame == 1000 - 1400);
+            // The region after the range shifts too, notes staying relative.
+            CHECK(mt->midiClips[2].id == 8);
+            CHECK(mt->midiClips[2].startFrame == 4000
+                  && mt->midiClips[2].lengthFrames == 1000);
+            CHECK(mt->midiClips[2].notes[0].startFrame == 250);
+        }
+
+        // Undo restores every list exactly: counts, starts, lengths, fades,
+        // source offsets and the region's notes.
+        CHECK(stack.Undo(p));
+        {
+            const Track* at2 = p.FindTrack(ta.id);
+            CHECK(at2 && at2->clips.size() == 7);
+            const Clip* c2 = ClipAt(p, ta.id, 2);
+            CHECK(c2 && c2->startFrame == 1500 && c2->lengthFrames == 300
+                  && c2->fadeInFrames == 50 && c2->fadeOutFrames == 60);
+            const Clip* c3 = ClipAt(p, ta.id, 3);
+            CHECK(c3 && c3->startFrame == 1200 && c3->lengthFrames == 500
+                  && c3->sourceOffset == 1000 && c3->fadeOutFrames == 400);
+            const Clip* c4 = ClipAt(p, ta.id, 4);
+            CHECK(c4 && c4->startFrame == 2200 && c4->lengthFrames == 400
+                  && c4->sourceOffset == 1000);
+            const Clip* c5 = ClipAt(p, ta.id, 5);
+            CHECK(c5 && c5->startFrame == 1300 && c5->lengthFrames == 1200
+                  && c5->sourceOffset == 1000);
+            const Clip* c6 = ClipAt(p, ta.id, 6);
+            CHECK(c6 && c6->startFrame == 4000 && c6->lengthFrames == 500);
+            const Track* mt = p.FindTrack(tm.id);
+            CHECK(mt && mt->midiClips.size() == 2);
+            CHECK(mt && mt->midiClips[0].id == 7
+                  && mt->midiClips[0].startFrame == 1000
+                  && mt->midiClips[0].lengthFrames == 2000
+                  && mt->midiClips[0].notes.size() == 2);
+            CHECK(mt && mt->midiClips[1].id == 8
+                  && mt->midiClips[1].startFrame == 5000
+                  && mt->midiClips[1].lengthFrames == 1000);
+        }
+
+        // Redo re-applies the whole edit (delete and ripple together).
+        CHECK(stack.Redo(p));
+        CHECK(ClipAt(p, ta.id, 2) == nullptr);
+        CHECK(ClipAt(p, ta.id, 4)->startFrame == 1400);
+        CHECK(ClipAt(p, ta.id, 6)->startFrame == 3000);
+        {
+            const Track* mt = p.FindTrack(tm.id);
+            CHECK(mt && mt->midiClips.size() == 3
+                  && mt->midiClips[2].startFrame == 4000);
+        }
+
+        // A range nothing intersects is refused -- and the refusal must leave
+        // the model UNTOUCHED even though [2000,2500) would ripple clips 6
+        // and 8: the ripple alone is not an edit (Delete Range's rule).
+        CHECK(!stack.Execute(std::make_unique<RangeRippleDeleteCommand>(2000, 2500),
+                             p));
+        CHECK(ClipAt(p, ta.id, 6)->startFrame == 3000);
+        CHECK(p.FindTrack(tm.id)->midiClips[2].startFrame == 4000);
+        CHECK(stack.UndoName() == "Ripple Delete");   // nothing was pushed
+        // An empty range is not a range either.
+        CHECK(!stack.Execute(std::make_unique<RangeRippleDeleteCommand>(3000, 3000),
+                             p));
+        CHECK(ClipAt(p, ta.id, 6)->startFrame == 3000);
+    }
+
+    // --- RangeRippleDeleteCommand at the timeline's start ------------------
+    // Deleting from frame 0 pulls everything after the range onto 0: the right
+    // half of the clip that covered the range lands there too, and no clip
+    // ends up negative.
+    {
+        Project p;
+        const Track ta = MakeTrack(p, TrackType::Audio, "A");
+        AddAudioClip(p, ta.id, 1, 0, 2000);      // covers it: right half ripples
+        AddAudioClip(p, ta.id, 2, 100, 300);     // wholly inside: gone
+        AddAudioClip(p, ta.id, 3, 500, 1000);    // starts at `b`: lands on 0
+        CommandStack stack;
+        CHECK(stack.Execute(std::make_unique<RangeRippleDeleteCommand>(0, 500), p));
+        const Track* at = p.FindTrack(ta.id);
+        CHECK(at && at->clips.size() == 2);
+        // Clip 1's part after the range is [500,2000), pulled left to [0,1500).
+        const Clip* c1 = ClipAt(p, ta.id, 1);
+        CHECK(c1 && c1->startFrame == 0 && c1->lengthFrames == 1500
+              && c1->sourceOffset == 1000 + 500);
+        CHECK(ClipAt(p, ta.id, 2) == nullptr);
+        const Clip* c3 = ClipAt(p, ta.id, 3);
+        CHECK(c3 && c3->startFrame == 0 && c3->lengthFrames == 1000);
+        for (const Clip& c : at->clips) CHECK(c.startFrame >= 0);
+
+        CHECK(stack.Undo(p));
+        CHECK(ClipAt(p, ta.id, 1)->startFrame == 0
+              && ClipAt(p, ta.id, 1)->lengthFrames == 2000
+              && ClipAt(p, ta.id, 1)->sourceOffset == 1000);
+        CHECK(ClipAt(p, ta.id, 2) != nullptr);
+        CHECK(ClipAt(p, ta.id, 3)->startFrame == 500);
+    }
+
     // --- Clip depth commands ----------------------------------------------
     {
         Project p;

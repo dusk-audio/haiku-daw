@@ -153,13 +153,15 @@ public:
     // The Edit menu's operations. Copy fills the clipboard from the range (or
     // from the clip selection when there is no range); Cut is Copy + Delete;
     // Delete clears the range (or the selection); Insert Silence ripples the
-    // range; Paste drops the clipboard at the playhead; Duplicate re-states
-    // the selection (or the range) one span later; Select All takes every clip
-    // and region. Each is one undo step.
+    // range right; Ripple Delete clears the range and ripples the tail left so
+    // the gap closes; Paste drops the clipboard at the playhead; Duplicate
+    // re-states the selection (or the range) one span later; Select All takes
+    // every clip and region. Each is one undo step.
     void  RangeCopy();
     void  RangeCut();
     void  RangeDelete();
     void  RangeInsertSilence();
+    void  RangeRippleDelete();
     void  SelectAllClips();
     void  DuplicateSelection();
 

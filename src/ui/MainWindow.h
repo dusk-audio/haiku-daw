@@ -97,6 +97,7 @@ constexpr uint32 MSG_EDIT_DELETE      = 'edel';
 constexpr uint32 MSG_EDIT_SELECT_ALL  = 'esel';
 constexpr uint32 MSG_EDIT_DUPLICATE   = 'edup';
 constexpr uint32 MSG_EDIT_INSERT_SIL  = 'eins';
+constexpr uint32 MSG_EDIT_RIPPLE      = 'erip';
 constexpr uint32 MSG_EXPORT           = 'expt';
 constexpr uint32 MSG_EXPORT_REF       = 'exrf';   // from the export file panel
 constexpr uint32 MSG_EXPORT_STEMS     = 'stem';
@@ -412,6 +413,7 @@ private:
     BMenuItem*      fSelectAllItem = nullptr;
     BMenuItem*      fDupItem       = nullptr;
     BMenuItem*      fSilenceItem   = nullptr;   // Edit > Insert Silence (range)
+    BMenuItem*      fRippleItem    = nullptr;   // Edit > Ripple Delete (range)
     BMenuItem*      fMarkerLaneItem = nullptr;  // View > Marker Lane (M2.7)
     BMenuItem*      fDupTrackItem  = nullptr;   // Track > Duplicate Track (M2.6)
     BMenuItem*      fInspectorItem = nullptr;   // View > Inspector (I)
