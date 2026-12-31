@@ -194,6 +194,11 @@ public:
     // For the functional tests: whether the transport is rolling, and the two
     // transport states the keyboard map toggles (M3.2).
     bool IsPlaying() const { return fTransportCtl.fPlaying; }
+    // Automation write/touch/latch (62): true while a rolling pass is recording
+    // this track (it is armed Write/Touch/Latch and the transport rolls). The
+    // fader/knob views ask before committing their ordinary static edit: the
+    // gesture is being written into the automation lane instead.
+    bool AutoWriteActive(TrackId track, int target) const;
     // For the functional tests (M4.1): what the engine has done, so a test can
     // prove that a rebuild during playback swapped the graph WITHOUT re-creating
     // the BSoundPlayer (the counters must not move) and without stopping the
@@ -567,6 +572,35 @@ private:
     // BEFORE the transport controller: the engine must be destroyed first.
     RecordController           fRecCtl;
     TransportController       fTransportCtl;  // the engine + transport state (M1.1)
+    // --- automation write / touch / latch (package 62) ----------------------
+    // The session owner: a pass opens with Play when any track is armed, the
+    // pulse samples the controls into WriteSessions, and the pass commits on
+    // Stop or a mode change as ONE undoable command. All UI-thread only.
+    struct AutoWriteOpen {
+        WriteSession   session;
+        AutomationLane oldLane;   // the lane before the pass (for Undo)
+    };
+    struct AutoTouchState {
+        bool  held = false;
+        bool  hasValue = false;
+        float value = 0.0f;
+    };
+    std::map<TrackId, Frame>                  fAutoTrackStart;
+    std::map<AutoWriteTarget, AutoWriteOpen>  fAutoSessions;
+    std::map<AutoWriteTarget, AutoTouchState> fAutoTouch;
+    std::map<TrackId, bool>                   fAutoFxSuppress;  // drop one Apply after an fx write drag
+    void StartAutoWritePass(Frame start);
+    void StartAutoWriteTrack(Track& t, Frame at);
+    void SampleAutoWritePass(Frame playhead);
+    void ApplyAutoWriteMasks();
+    void FinishAutoWritePass(Frame stopFrame);
+    void FinishAutoWriteTrack(TrackId track, Frame stopFrame);
+    void CommitAutoSessions(Frame stopFrame, TrackId onlyTrack);
+    void ClearAutoWriteState();
+    void CancelAutoWritePass();
+    void HandleAutoTouch(const BMessage* msg);
+    bool AutoWriteHolds(TrackId track, int target) const;
+    Frame CurrentAutoStopFrame() const;
     // MIDI capture: a consumer connected to the armed MIDI tracks' input
     // endpoints, feeding a note-pairing recorder. Independent of the audio path.
     // One recorder per armed MIDI track, not one shared: inputs are demuxed, so

@@ -980,6 +980,37 @@ void MainWindow::MessageReceived(BMessage* msg) {
             if (fInspector && fTimeline)
                 fTimeline->CycleAuto(fInspector->SelectedTrack());
             break;
+        case kMsgAutoTouch:        // a fader/knob drag reports its touch state (62)
+            HandleAutoTouch(msg);
+            break;
+        case kMsgSetAutoMode: {    // inspector Automation mode picker (62)
+            int64 tid = 0; int32 mode = 0;
+            msg->FindInt64("track", &tid);
+            msg->FindInt32("mode", &mode);
+            Track* t = fProject ? fProject->FindTrack((TrackId)tid) : nullptr;
+            if (!t) break;
+            const AutoMode want = ClampAutoMode(mode);
+            if (t->autoMode == want) break;
+            // A mode change closes this track's open pass first, so what it
+            // recorded lands as its own undo step before the mode edit.
+            if (fAutoTrackStart.count(t->id))
+                FinishAutoWriteTrack(t->id, CurrentAutoStopFrame());
+            t = fProject->FindTrack((TrackId)tid);
+            if (!t) break;
+            if (fStack->Execute(std::make_unique<SetAutoModeCommand>(t->id, want),
+                                *fProject)) {
+                UpdateTitle();
+                UpdateEditMenu();
+            }
+            if (want != AutoMode::Read && fTransportCtl.fPlaying) {
+                t = fProject->FindTrack((TrackId)tid);
+                if (t && !fAutoTrackStart.count(t->id))
+                    StartAutoWriteTrack(*t, CurrentAutoStopFrame());
+            }
+            if (fTimeline) fTimeline->Invalidate();
+            PostMessage(kMsgUiRefresh);
+            break;
+        }
         case kMsgRollOpened: {     // a piano roll opened; remember it for the playhead
             BMessenger m;
             if (msg->FindMessenger("m", &m) == B_OK) {
@@ -1835,8 +1866,15 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 // cascade -- is one undo step. Unchanged fields get no
                 // sub-command at all.
                 auto macro = std::make_unique<MacroCommand>("Mixer Strip");
-                if (t->gain   != g)  macro->Add(std::make_unique<SetTrackGainCommand>((TrackId)tid, g));
-                if (t->pan    != p)  macro->Add(std::make_unique<SetTrackPanCommand>((TrackId)tid, p));
+                // Automation write (62): while a fader/pan knob drag is being
+                // recorded the static value must not move too — the lane is
+                // the edit. Unchanged fields still get no sub-command.
+                const bool writeGain = AutoWriteHolds((TrackId)tid, AutoWriteTarget::Gain);
+                const bool writePan  = AutoWriteHolds((TrackId)tid, AutoWriteTarget::Pan);
+                if (t->gain   != g && !writeGain)
+                    macro->Add(std::make_unique<SetTrackGainCommand>((TrackId)tid, g));
+                if (t->pan    != p && !writePan)
+                    macro->Add(std::make_unique<SetTrackPanCommand>((TrackId)tid, p));
                 if (t->muted  != mu) macro->Add(std::make_unique<SetTrackMuteCommand>((TrackId)tid, mu));
                 if (t->soloed != so) macro->Add(std::make_unique<SetTrackSoloCommand>((TrackId)tid, so));
                 // The M3.4 fields are sent as their OWN fields, and only acted
@@ -1880,6 +1918,15 @@ void MainWindow::MessageReceived(BMessage* msg) {
             // master sentinel.
             const bool master = ((TrackId)tid == kMasterFxTarget);
             if (!master && !fProject->FindTrack((TrackId)tid)) break;
+            // Automation write (62): an fx knob drag that was recorded posts
+            // its whole-chain commit on mouse-up. Drop that one commit — the
+            // static parameter must not move while the lane is written — and
+            // let the next chain edit through normally.
+            auto sup = fAutoFxSuppress.find((TrackId)tid);
+            if (sup != fAutoFxSuppress.end()) {
+                fAutoFxSuppress.erase(sup);
+                break;
+            }
             // One decoder for this layout, shared with the push in the other
             // direction (kMsgFxChain), so the two cannot drift field by field.
             fStack->Execute(std::make_unique<SetFxCommand>(
@@ -2079,6 +2126,14 @@ void MainWindow::MessageReceived(BMessage* msg) {
             msg->FindInt32("fx", &fx);
             msg->FindInt32("slot", &slot);
             msg->FindFloat("val", &v);
+            // A write session samples the control's value from here too, so
+            // an fx parameter is recorded at the value the engine is playing.
+            auto wt = fAutoTouch.find(
+                AutoWriteTarget{(TrackId)tid, AutoWriteTarget::Fx, fx, slot});
+            if (wt != fAutoTouch.end()) {
+                wt->second.value = v;
+                wt->second.hasValue = true;
+            }
             if (fTransportCtl.fEngine) {
                 fTransportCtl.fEngine->SetFxParamLive((TrackId)tid,
                     (TrackId)tid == kMasterFxTarget, fx, slot, v);
@@ -2667,6 +2722,11 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 if (fTransportCtl.fEngine->FxLatencyMoved())
                     fTransportCtl.ReloadActiveEngine();
                 const Frame ph = fTransportCtl.fEngine->Playhead();
+                // Automation write/touch/latch (62): sample the live controls
+                // at this UI pulse and republish the engine's write masks.
+                // Only a playback pass records — the record branch below has
+                // no pass open.
+                if (fTransportCtl.fPlaying) SampleAutoWritePass(ph);
                 const Transport& tr = fProject->transport;
 
                 if (fRecCtl.fRecMode) {
@@ -4015,6 +4075,7 @@ void MainWindow::ShowReplacedProject(Frame playhead) {
     // the project that just loaded, so a strip or a panel left up would edit
     // the wrong track the moment it was touched (package 52). Their native
     // counterparts (the LV2 editors) are closed by the same call.
+    CancelAutoWritePass();
     CloseTrackWindows();
     fRecCtl.fRecTracks.clear();
     SyncMasterControl();
@@ -4043,6 +4104,370 @@ void MainWindow::ShowReplacedProject(Frame playhead) {
     UpdateTimeReadout(playhead);
     fTimeline->Invalidate();
     UpdateIfNeeded();
+}
+
+// --- automation write / touch / latch (package 62) -------------------------
+
+// The index of a track's fxAuto lane for (fxIndex, slot), or -1. There is one
+// lane per effect parameter; the UI, the engine mask and the commit all
+// resolve through this one rule.
+static int FindFxAutoLaneIndex(const Track& t, int fxIndex, int slot) {
+    for (size_t i = 0; i < t.fxAuto.size(); i++)
+        if (t.fxAuto[i].fxIndex == fxIndex && t.fxAuto[i].slot == slot)
+            return (int)i;
+    return -1;
+}
+
+Frame MainWindow::CurrentAutoStopFrame() const {
+    if (fTransportCtl.fEngine) return fTransportCtl.fEngine->Playhead();
+    return fProject ? fProject->transport.playhead : 0;
+}
+
+bool MainWindow::AutoWriteActive(TrackId track, int target) const {
+    (void)target;   // any target of an armed track is written the same way
+    if (!fProject || !fTransportCtl.fPlaying) return false;
+    const Track* t = fProject->FindTrack(track);
+    return t != nullptr && t->autoMode != AutoMode::Read;
+}
+
+bool MainWindow::AutoWriteHolds(TrackId track, int target) const {
+    if (!AutoWriteActive(track, target)) return false;
+    if (target == AutoWriteTarget::Fx) {
+        for (const auto& kv : fAutoSessions)
+            if (kv.first.track == track && kv.first.kind == AutoWriteTarget::Fx)
+                return true;
+        return false;
+    }
+    const AutoWriteTarget key = target == AutoWriteTarget::Pan
+        ? PanTarget(track) : GainTarget(track);
+    return fAutoSessions.count(key) > 0;
+}
+
+void MainWindow::ClearAutoWriteState() {
+    fAutoTrackStart.clear();
+    fAutoSessions.clear();
+    fAutoTouch.clear();
+    fAutoFxSuppress.clear();
+}
+
+void MainWindow::CancelAutoWritePass() {
+    Engine* e = fTransportCtl.fEngine.get();
+    if (e) {
+        for (const auto& kv : fAutoTrackStart)
+            e->SetAutoWriteMask(kv.first, 0, 0, 0, -1);
+        for (const auto& kv : fAutoSessions)
+            e->SetAutoWriteMask(kv.first.track, 0, 0, 0, -1);
+    }
+    ClearAutoWriteState();
+}
+
+void MainWindow::StartAutoWriteTrack(Track& t, Frame at) {
+    if (t.autoMode == AutoMode::Read) return;
+    fAutoTrackStart[t.id] = at;
+    if (t.autoMode != AutoMode::Write) return;
+    // Write owns the whole pass: gain and pan record from the play start even
+    // before the user touches anything (the static fader is the value until
+    // then). Effect lanes join when a knob is touched.
+    for (int k = 0; k < 2; k++) {
+        const AutoWriteTarget key = k == 0 ? GainTarget(t.id) : PanTarget(t.id);
+        if (fAutoSessions.count(key)) continue;
+        AutoWriteOpen open;
+        open.session = WriteSession(key, AutoMode::Write, at);
+        open.oldLane = k == 0 ? t.gainAuto : t.panAuto;
+        fAutoSessions.emplace(key, std::move(open));
+    }
+}
+
+void MainWindow::StartAutoWritePass(Frame start) {
+    if (!fAutoTrackStart.empty()) FinishAutoWritePass(CurrentAutoStopFrame());
+    ClearAutoWriteState();
+    if (!fProject) return;
+    for (Track& t : fProject->Tracks()) StartAutoWriteTrack(t, start);
+}
+
+void MainWindow::HandleAutoTouch(const BMessage* msg) {
+    if (!msg || !fProject) return;
+    int64 tid = 0; int32 kind = 0, fx = -1, slot = -1; bool down = false;
+    float value = 0.0f;
+    msg->FindInt64("track", &tid);
+    msg->FindInt32("target", &kind);
+    msg->FindInt32("fx", &fx);
+    msg->FindInt32("slot", &slot);
+    msg->FindBool("down", &down);
+    msg->FindFloat("value", &value);
+    if (kind < 0 || kind > AutoWriteTarget::Fx) return;
+    const TrackId track = (TrackId)tid;
+    Track* t = fProject->FindTrack(track);
+    // Only while a pass is open for an armed track: a drag on a Read track
+    // (or with the transport stopped) is the ordinary static edit.
+    if (!t || t->autoMode == AutoMode::Read) return;
+    const auto startIt = fAutoTrackStart.find(track);
+    if (startIt == fAutoTrackStart.end()) return;
+
+    AutoWriteTarget key{track, (AutoWriteTarget::Kind)kind, fx, slot};
+    AutoTouchState& st = fAutoTouch[key];
+    st.value = value;
+    st.hasValue = true;
+    st.held = down;
+    const Frame ph = CurrentAutoStopFrame();
+    if (down) {
+        auto existing = fAutoSessions.find(key);
+        if (existing != fAutoSessions.end()) {
+            if (existing->second.session.Mode() == AutoMode::Write
+                || existing->second.session.Touched())
+                return;   // Write owns the pass; a held control is already open
+            // A second gesture on the same target in one pass: fold the
+            // finished session's result into the new session's pre-pass lane
+            // so both held spans land (each erases only its own span).
+            AutoWriteOpen next;
+            next.oldLane = existing->second.session.Finish(
+                ph, existing->second.oldLane);
+            next.session = WriteSession(key, t->autoMode, startIt->second);
+            next.session.OnTouchDown(ph);
+            existing->second = std::move(next);
+            return;
+        }
+        AutoWriteOpen open;
+        open.session = WriteSession(key, t->autoMode, startIt->second);
+        open.session.OnTouchDown(ph);
+        if (kind == AutoWriteTarget::Fx) {
+            // An effect parameter records into the lane the right-click
+            // automation toggle created; no lane means no target to write.
+            const int idx = FindFxAutoLaneIndex(*t, fx, slot);
+            if (idx < 0) return;
+            open.oldLane = t->fxAuto[(size_t)idx].lane;
+        } else {
+            open.oldLane = kind == AutoWriteTarget::Gain ? t->gainAuto
+                                                         : t->panAuto;
+        }
+        fAutoSessions.emplace(key, std::move(open));
+        return;
+    }
+    // Release: record the final control value at the current playhead, then
+    // close the touch. Touch stops writing here; Latch keeps this value held
+    // to the stop frame (Finish adds the hold point).
+    auto sit = fAutoSessions.find(key);
+    if (sit == fAutoSessions.end()) return;
+    if (sit->second.session.Touched()
+        || sit->second.session.Mode() == AutoMode::Write) {
+        sit->second.session.RecordPoint(ph, value);
+        sit->second.session.OnTouchUp(ph);
+    }
+    if (kind == AutoWriteTarget::Fx) {
+        // The effects panel's mouse-up posts its whole-chain commit right
+        // after this; suppress that one so the static parameter does not move.
+        fAutoFxSuppress[track] = true;
+    }
+}
+
+void MainWindow::SampleAutoWritePass(Frame ph) {
+    if (fAutoTrackStart.empty() || !fProject) return;
+    // A track deleted mid-pass (or disarmed) drops out, mask and all.
+    for (auto it = fAutoTrackStart.begin(); it != fAutoTrackStart.end(); ) {
+        Track* t = fProject->FindTrack(it->first);
+        if (!t || t->autoMode == AutoMode::Read) {
+            if (fTransportCtl.fEngine)
+                fTransportCtl.fEngine->SetAutoWriteMask(it->first, 0, 0, 0, -1);
+            it = fAutoTrackStart.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    bool recorded = false;
+    for (auto& kv : fAutoSessions) {
+        const AutoWriteTarget& key = kv.first;
+        WriteSession& s = kv.second.session;
+        Track* t = fProject->FindTrack(key.track);
+        if (!t || t->autoMode == AutoMode::Read) continue;
+        auto tsIt = fAutoTouch.find(key);
+        const AutoTouchState* ts = tsIt == fAutoTouch.end() ? nullptr : &tsIt->second;
+        // Touch and Latch only sample while held — s.Touched() also clears
+        // the tick after the release message arrives. Write samples from the
+        // pass start, touched or not.
+        bool recording = s.Mode() == AutoMode::Write;
+        if ((s.Mode() == AutoMode::Touch || s.Mode() == AutoMode::Latch)
+            && ts != nullptr && ts->held && s.Touched())
+            recording = true;
+        if (!recording) continue;
+        float value = 0.0f;
+        if (ts && ts->hasValue) {
+            value = ts->value;
+        } else if (key.kind == AutoWriteTarget::Gain) {
+            value = t->gain;
+        } else if (key.kind == AutoWriteTarget::Pan) {
+            value = t->pan;
+        } else if (key.kind == AutoWriteTarget::Fx) {
+            const int idx = FindFxAutoLaneIndex(*t, key.fxIndex, key.slot);
+            if (idx >= 0) value = t->fxAuto[(size_t)idx].lane.ValueAt(ph, 0.0f);
+        }
+        s.RecordPoint(ph, value);
+        recorded = true;
+        // Live redraw: the session's current result goes into the model lane
+        // (the timeline draws from it). CommitAutoSessions restores the saved
+        // pre-pass lane before pushing the command, so Undo is exact.
+        const AutomationLane preview = s.Finish(ph, kv.second.oldLane);
+        if (key.kind == AutoWriteTarget::Gain) {
+            t->gainAuto = preview;
+        } else if (key.kind == AutoWriteTarget::Pan) {
+            t->panAuto = preview;
+        } else {
+            const int idx = FindFxAutoLaneIndex(*t, key.fxIndex, key.slot);
+            if (idx >= 0) t->fxAuto[(size_t)idx].lane = preview;
+        }
+    }
+    // A released Touch session still has points in the lane but its mask has
+    // gone (the drawn lane resumes); Latch keeps the mask to hold its value.
+    // Publish those states to the engine every pulse.
+    ApplyAutoWriteMasks();
+    if (recorded && fTimeline) fTimeline->Invalidate();
+}
+
+void MainWindow::ApplyAutoWriteMasks() {
+    Engine* e = fTransportCtl.fEngine.get();
+    if (!e || !fProject) return;
+    for (const auto& kv : fAutoTrackStart) {
+        const TrackId tid = kv.first;
+        const Track* t = fProject->FindTrack(tid);
+        if (!t) continue;
+        uint32_t mask = 0;
+        float liveG = t->gain, liveP = t->pan;
+        for (int k = 0; k < 2; k++) {
+            const AutoWriteTarget key = k == 0 ? GainTarget(tid) : PanTarget(tid);
+            auto sit = fAutoSessions.find(key);
+            if (sit == fAutoSessions.end()) continue;
+            const WriteSession& s = sit->second.session;
+            auto tit = fAutoTouch.find(key);
+            const bool held = tit != fAutoTouch.end() && tit->second.held;
+            bool active = false;
+            if (s.Mode() == AutoMode::Write) active = true;
+            else if (s.Mode() == AutoMode::Touch) active = held && s.Touched();
+            else if (s.Mode() == AutoMode::Latch)
+                active = s.Touched() || held || s.HasPoints();
+            if (!active) continue;
+            float v = k == 0 ? t->gain : t->pan;
+            if (tit != fAutoTouch.end() && tit->second.hasValue) v = tit->second.value;
+            if (k == 0) { mask |= 1u; liveG = v; }
+            else        { mask |= 2u; liveP = v; }
+        }
+        int fxLane = -1;
+        for (const auto& skv : fAutoSessions) {
+            if (skv.first.track != tid || skv.first.kind != AutoWriteTarget::Fx)
+                continue;
+            const WriteSession& s = skv.second.session;
+            auto tit = fAutoTouch.find(skv.first);
+            const bool held = tit != fAutoTouch.end() && tit->second.held;
+            const bool active = s.Mode() == AutoMode::Write
+                || (s.Mode() == AutoMode::Touch && held && s.Touched())
+                || (s.Mode() == AutoMode::Latch
+                    && (s.Touched() || held || s.HasPoints()));
+            if (!active) continue;
+            fxLane = FindFxAutoLaneIndex(*t, skv.first.fxIndex, skv.first.slot);
+            break;
+        }
+        e->SetAutoWriteMask(tid, mask, liveG, liveP, fxLane);
+    }
+}
+
+void MainWindow::CommitAutoSessions(Frame stopFrame, TrackId onlyTrack) {
+    if (!fProject || fAutoSessions.empty()) return;
+    struct Pending { AutoWriteTarget key; AutomationLane lane; };
+    std::vector<Pending> pending;
+    std::vector<AutoWriteTarget> touched;
+    for (const auto& kv : fAutoSessions) {
+        if (onlyTrack != kInvalidTrackId && kv.first.track != onlyTrack) continue;
+        if (!fProject->FindTrack(kv.first.track)) continue;
+        touched.push_back(kv.first);
+        if (!kv.second.session.HasPoints()) continue;
+        Pending p;
+        p.key = kv.first;
+        p.lane = kv.second.session.Finish(stopFrame, kv.second.oldLane);
+        pending.push_back(std::move(p));
+    }
+    if (touched.empty()) return;
+    // Restore the previewed lanes to their pre-pass state first, so the
+    // commands capture the right old lane and an empty session leaves nothing.
+    for (const AutoWriteTarget& key : touched) {
+        const auto it = fAutoSessions.find(key);
+        if (it == fAutoSessions.end()) continue;
+        Track* t = fProject->FindTrack(key.track);
+        if (!t) continue;
+        if (key.kind == AutoWriteTarget::Gain) t->gainAuto = it->second.oldLane;
+        else if (key.kind == AutoWriteTarget::Pan) t->panAuto = it->second.oldLane;
+        else {
+            const int idx = FindFxAutoLaneIndex(*t, key.fxIndex, key.slot);
+            if (idx >= 0) t->fxAuto[(size_t)idx].lane = it->second.oldLane;
+        }
+    }
+    Engine* e = fTransportCtl.fEngine.get();
+    if (e)
+        for (const AutoWriteTarget& key : touched)
+            e->SetAutoWriteMask(key.track, 0, 0, 0, -1);
+
+    auto macro = std::make_unique<MacroCommand>("Write Automation");
+    std::vector<TrackId> fxTracks;
+    for (const Pending& p : pending) {
+        Track* t = fProject->FindTrack(p.key.track);
+        if (!t) continue;
+        if (p.key.kind == AutoWriteTarget::Gain) {
+            macro->Add(std::make_unique<SetAutoLaneCommand>(
+                p.key.track, AutoLaneKind::Gain, p.lane));
+        } else if (p.key.kind == AutoWriteTarget::Pan) {
+            macro->Add(std::make_unique<SetAutoLaneCommand>(
+                p.key.track, AutoLaneKind::Pan, p.lane));
+        } else {
+            const int idx = FindFxAutoLaneIndex(*t, p.key.fxIndex, p.key.slot);
+            if (idx >= 0) {
+                macro->Add(std::make_unique<SetFxAutoLaneCommand>(
+                    p.key.track, idx, p.lane));
+                fxTracks.push_back(p.key.track);
+            }
+        }
+    }
+    for (const AutoWriteTarget& key : touched) {
+        fAutoSessions.erase(key);
+        fAutoTouch.erase(key);
+    }
+    if (!macro->Empty()) {
+        if (fStack->Execute(std::move(macro), *fProject)) {
+            UpdateTitle();
+            UpdateEditMenu();
+        }
+    }
+    if (e) e->UpdateMix(*fProject);   // republish the model's live values
+    // An open effects panel still holds its local drag value; point it back
+    // at the model's chain now that the pass owns the lane.
+    for (TrackId tid : fxTracks) PushChainToFxWindow(tid);
+}
+
+void MainWindow::FinishAutoWriteTrack(TrackId track, Frame stopFrame) {
+    if (!fAutoTrackStart.count(track)) return;
+    CommitAutoSessions(stopFrame, track);
+    fAutoTrackStart.erase(track);
+    for (auto it = fAutoTouch.begin(); it != fAutoTouch.end(); ) {
+        if (it->first.track == track) it = fAutoTouch.erase(it);
+        else ++it;
+    }
+    fAutoFxSuppress.erase(track);
+    if (fTransportCtl.fEngine)
+        fTransportCtl.fEngine->SetAutoWriteMask(track, 0, 0, 0, -1);
+    if (fTimeline) fTimeline->Invalidate();
+}
+
+void MainWindow::FinishAutoWritePass(Frame stopFrame) {
+    if (fAutoTrackStart.empty() && fAutoSessions.empty()) {
+        ClearAutoWriteState();
+        return;
+    }
+    CommitAutoSessions(stopFrame, kInvalidTrackId);
+    if (fTransportCtl.fEngine) {
+        for (const auto& kv : fAutoTrackStart)
+            fTransportCtl.fEngine->SetAutoWriteMask(kv.first, 0, 0, 0, -1);
+        for (const auto& kv : fAutoSessions)
+            fTransportCtl.fEngine->SetAutoWriteMask(kv.first.track, 0, 0, 0, -1);
+    }
+    ClearAutoWriteState();
+    if (fTimeline) fTimeline->Invalidate();
+    PostMessage(kMsgUiRefresh);
 }
 
 void MainWindow::UpdateTitle() {

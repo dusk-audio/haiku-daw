@@ -1192,6 +1192,22 @@ private:
     AutomationLane fNew, fOld;
 };
 
+// Set a track's automation write mode (Read/Write/Touch/Latch). A persisted
+// track property (`trackauto`), so it is an ordinary undoable edit that marks
+// the project dirty; stores the old mode for Undo.
+class SetAutoModeCommand : public Command {
+public:
+    SetAutoModeCommand(TrackId track, AutoMode mode)
+        : fTrack(track), fNew(mode) {}
+    bool Do(Project& p) override;
+    void Undo(Project& p) override;
+    std::string Name() const override { return "Set Automation Mode"; }
+private:
+    TrackId  fTrack;
+    AutoMode fNew;
+    AutoMode fOld = AutoMode::Read;
+};
+
 // --- clip depth (M2.5) --------------------------------------------------
 
 // Rename an audio clip (its display name; "" = the source file's base name).

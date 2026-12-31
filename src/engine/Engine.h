@@ -450,9 +450,18 @@ public:
             AutomationLane                        gainAuto;
             AutomationLane                        panAuto;
             std::vector<FxAutoLane>               fxAuto;   // effect-param automation
-            float                                 statGain = 1.0f;  // ValueAt default
-            float                                 statPan  = 0.0f;
+            std::atomic<float>                    statGain{1.0f};  // ValueAt default + live
+            std::atomic<float>                    statPan{0.0f};
             bool                                  hasAuto  = false;
+            // Automation write/touch/latch (62): the UI sets these while a
+            // parameter is being recorded so RenderSegment skips its lane
+            // override for it — the live control value (statGain/statPan, or
+            // the running effect's own param) then drives the node. Bit 0 =
+            // gain, bit 1 = pan; fxWriteSlot is the index into fxAuto whose
+            // lane override is skipped (-1 = none). Relaxed atomics: the RT
+            // callback reads each once per block; no allocation, no lock.
+            std::atomic<uint32_t>                 writeMask{0};
+            std::atomic<int>                      fxWriteSlot{-1};
             // Last MIDI channel gains (CC7 x CC11, placed by CC10) applied at
             // the end of the previous block. The next block ramps from here to
             // its own target so a stepped controller glides instead of clicking.
@@ -499,7 +508,12 @@ public:
                   outDelay(std::move(o.outDelay)),
                   gainAuto(std::move(o.gainAuto)), panAuto(std::move(o.panAuto)),
                   fxAuto(std::move(o.fxAuto)),
-                  statGain(o.statGain), statPan(o.statPan), hasAuto(o.hasAuto),
+                  statGain(o.statGain.load(std::memory_order_relaxed)),
+                  statPan(o.statPan.load(std::memory_order_relaxed)),
+                  hasAuto(o.hasAuto),
+                  // The write mask is UI-owned and belongs to a live graph: a
+                  // node moved into a freshly built graph starts clear.
+                  writeMask(0), fxWriteSlot(-1),
                   chanL(o.chanL), chanR(o.chanR) {}
             Bus& operator=(Bus&& o) noexcept {
                 if (this == &o) return *this;
@@ -541,7 +555,13 @@ public:
                 outDelay = std::move(o.outDelay);
                 gainAuto = std::move(o.gainAuto); panAuto = std::move(o.panAuto);
                 fxAuto = std::move(o.fxAuto);
-                statGain = o.statGain; statPan = o.statPan; hasAuto = o.hasAuto;
+                statGain.store(o.statGain.load(std::memory_order_relaxed),
+                               std::memory_order_relaxed);
+                statPan.store(o.statPan.load(std::memory_order_relaxed),
+                              std::memory_order_relaxed);
+                hasAuto = o.hasAuto;
+                writeMask.store(0, std::memory_order_relaxed);
+                fxWriteSlot.store(-1, std::memory_order_relaxed);
                 chanL = o.chanL; chanR = o.chanR;
                 return *this;
             }
@@ -907,6 +927,16 @@ public:
     // without rebuilding the graph. Safe to call from the UI thread while
     // playing (writes atomics the RT callback reads).
     void UpdateMix(const Project& project);
+
+    // Automation write/touch/latch (62): the UI thread names which parameters
+    // of a node are currently being written. Bit 0 = gain, bit 1 = pan: those
+    // parameters stop following their lane in RenderSegment and are driven by
+    // `liveGain`/`livePan` (the value the control is at, or the one a Latch
+    // holds to the stop). `fxAutoLane` is the index into the node's fxAuto
+    // vector whose lane override is skipped (-1 = none). RT-safe: relaxed
+    // stores on the active graph; the callback reads the mask once per block.
+    void SetAutoWriteMask(TrackId track, uint32_t mask, float liveGain,
+                          float livePan, int fxAutoLane);
 
     // Push effect-parameter edits into the running graph without a rebuild, so
     // knob tweaks take effect during playback. Only chains whose structure still

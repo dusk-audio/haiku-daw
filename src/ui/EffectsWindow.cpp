@@ -1209,6 +1209,13 @@ void EffectsView::MouseDown(BPoint where) {
             fDragStartValY =
                 (kind == 5 && fDragEffect >= 0 && fDragEffect < (int)fChain.size())
                     ? fChain[fDragEffect].p((size_t)(fDragSlot * 3 + 1)) : 0;
+            fDragLastVal = fDragStartVal;
+            // Automation write/touch/latch (62): a knob or parameter-slider
+            // drag reports its touch and value; the EQ handle writes two
+            // slots and is deliberately not an automation target here.
+            if ((kind == 0 || kind == 9) && fDragEffect >= 0)
+                SendAutoTouch(fApply, (int64)fTrack, kAutoTargetFx,
+                              fDragEffect, fDragSlot, true, fDragStartVal);
             SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
             break;
         }
@@ -1405,6 +1412,11 @@ void EffectsView::MouseMoved(BPoint where, uint32 transit, const BMessage*) {
         EnsureParamSlot(d, slot);
         d.params[slot] = v;
         live(slot, v);
+        if (fDragKind == 0 || fDragKind == 9) {
+            fDragLastVal = v;
+            SendAutoTouch(fApply, (int64)fTrack, kAutoTargetFx, fDragEffect,
+                          slot, true, v);
+        }
     };
     if (fDragKind == 12) {   // wet/dry: x across the track, live preview
         const float t = DragFraction(where.x, fDragRect.left, fDragRect.Width(),
@@ -1462,7 +1474,12 @@ void EffectsView::MouseMoved(BPoint where, uint32 transit, const BMessage*) {
 }
 
 void EffectsView::MouseUp(BPoint) {
-    if (fDragEffect >= 0) Apply();   // commit the drag as one undoable change
+    if (fDragEffect >= 0) {
+        if (fDragKind == 0 || fDragKind == 9)
+            SendAutoTouch(fApply, (int64)fTrack, kAutoTargetFx, fDragEffect,
+                          fDragSlot, false, fDragLastVal);
+        Apply();   // commit the drag as one undoable change
+    }
     fDragEffect = fDragSlot = fDragKind = -1;
     // The gesture is over but the pointer has not moved yet, so the hover state
     // still names the handle that was dragged -- which is what keeps its numbers

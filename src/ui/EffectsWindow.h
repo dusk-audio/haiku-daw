@@ -288,6 +288,9 @@ private:
     float fDragMin = 0, fDragMax = 1;
     BPoint fDragStart;
     float fDragStartVal = 0;
+    // The last value a knob/parameter-slider drag pushed (package 62): the
+    // touch-up message reports it so a Latch can hold exactly that value.
+    float fDragLastVal = 0;
     // The EQ handle drags TWO slots (freq by x, gain by y); fDragStartVal holds
     // the first (freq, for the band index) and this the second, so neither axis
     // has to re-read a value the other has already written this gesture.

@@ -721,6 +721,13 @@ bool ExportWav(const Project& project, const std::string& outPath,
         // points; otherwise a single constant multiply (fast path). A constant
         // gain is position-independent, so it spans the whole padded buffer; an
         // automation lane maps buffer offset i -> timeline (i - inLat)/scale.
+        //
+        // Automation write/touch/latch (62) is deliberately inert in a bounce:
+        // the recording session is UI-thread staging, the export snapshot is
+        // taken after StopPlayback has committed and cleared it, and this
+        // renderer never reads Track::autoMode. The committed lanes below are
+        // the authority, exactly as playback reads them — do not let the two
+        // drift apart.
         const bool automated = t.gainAuto.Count() > 0 || t.panAuto.Count() > 0;
         // The track's input trim and polarity (M3.4) ride on the same multiply
         // the live engine folds them into: they scale this track's own

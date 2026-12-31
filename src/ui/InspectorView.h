@@ -39,6 +39,9 @@ public:
     // track's input or output may be.
     void PickInput(TrackId id, BPoint screenAt);
     void PickOutput(TrackId id, BPoint screenAt);
+    // The automation write-mode picker (package 62): Read/Write/Touch/Latch.
+    // Public for the same reason as the two above — the command is one path.
+    void PickAutoMode(TrackId id, BPoint screenAt);
 
     void Draw(BRect update) override;
     void MouseDown(BPoint where) override;
@@ -79,7 +82,7 @@ private:
     BRect fFxSlotsR;
     int   fFxRows = 0;          // rows drawn, including the trailing empty slot
     BRect FxRowRect(int i) const;
-    BRect fAutoR, fPanR, fFaderR, fMeterR;
+    BRect fAutoR, fAutoModeR, fPanR, fFaderR, fMeterR;
     BRect fHeaderR, fSignalViewport, fChannelR, fGainValueR;
     BRect fInputTitleR, fInstTitleR, fFxTitleR, fSendsTitleR;
     BRect fOutputTitleR, fAutoTitleR;

@@ -3185,6 +3185,11 @@ void TimelineView::HandleHeaderClick(const Track& t, BRect lane, BPoint where) {
     fDragTrack = id;
     fDragOrig  = (mode == Drag::Gain) ? t.gain : t.pan;
     fDragGrabY = where.y;                       // pan knob drags vertically
+    // Automation write/touch/latch (62): report the touch so the pass knows
+    // which control is held (and its current value).
+    PostAutoTouch(Window(), (int64)id,
+                  mode == Drag::Gain ? kAutoTargetGain : kAutoTargetPan,
+                  -1, -1, true, mode == Drag::Gain ? t.gain : t.pan);
     SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
     PreviewDrag(where);
 }
@@ -3652,6 +3657,10 @@ void TimelineView::PreviewDrag(BPoint where) {
             if (v < -1) v = -1; if (v > 1) v = 1;
             t->pan = v;
         }
+        PostAutoTouch(Window(), (int64)t->id,
+                      fDrag == Drag::Gain ? kAutoTargetGain : kAutoTargetPan,
+                      -1, -1, true,
+                      fDrag == Drag::Gain ? t->gain : t->pan);
         if (BWindow* w = Window()) w->PostMessage(kMsgUiRefresh);
     } else if (fDrag == Drag::Clip && fDragIsMidiClip) {
         // MIDI region move: preview live (same track), commit on drop. When
@@ -3999,15 +4008,22 @@ void TimelineView::MouseUp(BPoint where) {
         // Only push a command when the gesture actually changed something, so
         // a bare click (down + up, no drag) doesn't pollute the undo stack.
         std::unique_ptr<Command> cmd;
+        MainWindow* mw = dynamic_cast<MainWindow*>(Window());
         if (fDrag == Drag::Gain) {
             const float v = t->gain;
             t->gain = fDragOrig;
-            if (v != fDragOrig)
+            PostAutoTouch(Window(), (int64)t->id, kAutoTargetGain, -1, -1,
+                          false, v);
+            // A rolling automation pass records the drag into the lane
+            // instead; the static value stays put (package 62).
+            if (v != fDragOrig && !(mw && mw->AutoWriteActive(t->id, kAutoTargetGain)))
                 cmd = std::make_unique<SetTrackGainCommand>(fDragTrack, v);
         } else if (fDrag == Drag::Pan) {
             const float v = t->pan;
             t->pan = fDragOrig;
-            if (v != fDragOrig)
+            PostAutoTouch(Window(), (int64)t->id, kAutoTargetPan, -1, -1,
+                          false, v);
+            if (v != fDragOrig && !(mw && mw->AutoWriteActive(t->id, kAutoTargetPan)))
                 cmd = std::make_unique<SetTrackPanCommand>(fDragTrack, v);
         } else if (fDrag == Drag::Clip && fDragIsMidiClip && fMultiMove) {
             // MIDI group move: restore every selected region to its captured
