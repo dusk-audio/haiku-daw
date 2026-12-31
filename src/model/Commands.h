@@ -1300,7 +1300,7 @@ private:
 
 // --- time-range edits (M2.4) --------------------------------------------
 //
-// Both range commands address EVERY track (the range is project-wide; no
+// The range commands address EVERY track (the range is project-wide; no
 // per-track selection exists until M2.6) and every clip, hidden loop-record
 // takes included — a range edit that skipped a take would desync the group the
 // next time the user cycles takes. They snapshot the affected tracks' clip
@@ -1340,6 +1340,33 @@ public:
     bool Do(Project& p) override;
     void Undo(Project& p) override;
     std::string Name() const override { return "Insert Silence"; }
+
+private:
+    Frame fA = 0, fB = 0;
+    struct Saved {
+        TrackId               track = kInvalidTrackId;
+        std::vector<Clip>     clips;
+        std::vector<MidiClip> midi;
+    };
+    std::vector<Saved> fSaved;
+};
+
+// Ripple delete: clear [a,b) exactly as Delete Range does, then close the gap
+// by moving every clip that starts at or after `b` left by (b-a) — the mirror
+// of Insert Silence's rule with the sign reversed, so the right half of a clip
+// straddling `b` lands on `a` and a clip that started inside the range (already
+// trimmed or split by the clear) never goes negative. Like Insert Silence the
+// ripple is over clips only: the playhead, the loop, the markers and the tempo
+// map stay put. Do() fails (nothing is pushed) when no clip intersects the
+// range, as Delete Range does — the ripple of clips that merely sit after it
+// must not turn that refusal into an edit.
+class RangeRippleDeleteCommand : public Command {
+public:
+    RangeRippleDeleteCommand(Frame a, Frame b)
+        : fA(std::min(a, b)), fB(std::max(a, b)) {}
+    bool Do(Project& p) override;
+    void Undo(Project& p) override;
+    std::string Name() const override { return "Ripple Delete"; }
 
 private:
     Frame fA = 0, fB = 0;

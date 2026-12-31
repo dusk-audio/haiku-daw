@@ -494,6 +494,16 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
                                       B_SHIFT_KEY);
     fSilenceItem->SetEnabled(false);
     editMenu->AddItem(fSilenceItem);
+    // Ripple Delete: the same range edit from the other side -- the range is
+    // cleared AND the tail is pulled left by the range's length so the hole
+    // closes. Enabled exactly when Insert Silence is (a time range exists),
+    // and carrying no shortcut for the reason Edit > Delete carries none: Del
+    // is the timeline's own key, and a non-printable menu shortcut is not
+    // worth the portability risk.
+    fRippleItem = new ThemedMenuItem("Ripple Delete",
+                                     new BMessage(MSG_EDIT_RIPPLE));
+    fRippleItem->SetEnabled(false);
+    editMenu->AddItem(fRippleItem);
     menuBar->AddItem(new ThemedMenuItem(editMenu));
     BMenu* trackMenu = new BMenu("Track");
     trackMenu->AddItem(new ThemedMenuItem("New Audio Track", new BMessage(MSG_NEW_AUDIO)));
@@ -2395,6 +2405,13 @@ void MainWindow::MessageReceived(BMessage* msg) {
             fTimeline->RangeInsertSilence();
             UpdateEditMenu();
             break;
+        // Ripple Delete is the timeline's throughout, like Insert Silence: a
+        // time range is arrangement state and the roll has no counterpart, so
+        // a focused docked editor changes nothing here.
+        case MSG_EDIT_RIPPLE:
+            fTimeline->RangeRippleDelete();
+            UpdateEditMenu();
+            break;
         case MSG_BUFFER: {
             int32 frames = 512;
             msg->FindInt32("frames", &frames);
@@ -4079,6 +4096,9 @@ void MainWindow::UpdateEditMenu() {
     fDupItem->SetEnabled(hasSel || hasRange);
     fPasteItem->SetEnabled(hasClipboard);
     fSilenceItem->SetEnabled(hasRange);
+    // Ripple Delete needs a range for exactly the same reason: there is no
+    // gap to close without one (and no clip-selection form of a ripple).
+    fRippleItem->SetEnabled(hasRange);
     // Duplicate Track needs a selected track to duplicate (M2.6). The menu is
     // refreshed on the 2 Hz title poll as well as after edits, so a selection
     // made by clicking a lane in the timeline enables it.

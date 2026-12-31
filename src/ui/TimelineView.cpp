@@ -1935,10 +1935,10 @@ void TimelineView::DeleteSelection() {
 
 // --- range operations (M2.4) ----------------------------------------------
 //
-// Cut/Copy/Delete/Insert Silence act on the time range; Delete/Copy also fall
-// back to the clip selection when no range is set, so the Edit menu's items
-// mean something in both selection modes. The model work lives in
-// RangeEdit.h + the two range commands; this is the wiring.
+// Cut/Copy/Delete/Insert Silence/Ripple Delete act on the time range;
+// Delete/Copy also fall back to the clip selection when no range is set, so
+// the Edit menu's items mean something in both selection modes. The model work
+// lives in RangeEdit.h + the range commands; this is the wiring.
 //
 // Which of the two selections an operation acts on is `SelectionTargetFor`
 // (model/ArrangeLogic.h) — the view keeps them mutually exclusive, so the
@@ -2003,6 +2003,18 @@ void TimelineView::RangeInsertSilence() {
     if (!HasTimeRange()) return;
     if (fStack->Execute(
             std::make_unique<RangeInsertSilenceCommand>(fRangeA, fRangeB), *fProject))
+        if (BWindow* w = Window()) w->PostMessage(kMsgReloadEngine);
+    Invalidate();
+}
+
+// The range-only sibling of the two above: there is no clip-selection form of
+// a ripple (a gap only exists between a range and what follows it), so this
+// does nothing without a range -- which is exactly when the Edit menu's item
+// is enabled.
+void TimelineView::RangeRippleDelete() {
+    if (!HasTimeRange()) return;
+    if (fStack->Execute(
+            std::make_unique<RangeRippleDeleteCommand>(fRangeA, fRangeB), *fProject))
         if (BWindow* w = Window()) w->PostMessage(kMsgReloadEngine);
     Invalidate();
 }
