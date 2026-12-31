@@ -353,6 +353,10 @@ static void CheckSavePanelTyping(BWindow* panel) {
             CHECK(ContrastRatio(ThemeColor{first.red, first.green, first.blue},
                 ThemeColor{background.red, background.green, background.blue}) >= 4.5f);
             CHECK(WaitFor([&] {
+                // Capture reads SCREEN pixels: keep the panel in front while
+                // it retries, or a window that took the front reads as the
+                // wrong colours.
+                locked([&] { panel->Activate(true); });
                 auto bitmap = Capture(panel, field->TextView());
                 return bitmap && MatchingBackground(*bitmap, background) > 20
                     && ReadableInk(*bitmap, background) > 8;
