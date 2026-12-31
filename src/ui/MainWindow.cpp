@@ -794,6 +794,13 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
 }
 
 MainWindow::~MainWindow() {
+    // The soundfont prime worker only touches the cache and its own job, but a
+    // joinable thread must never be left behind, and it is reaped before the
+    // job it reports into is released.
+    fPrimePending = false;
+    if (fPrimeJob) fPrimeJob->cancelled.store(true, std::memory_order_release);
+    if (fPrimeThread.joinable()) fPrimeThread.join();
+    fPrimeJob.reset();
     // The peak loader only touches files and its own list, but it must not
     // outlive the window that drains it (M4.4).
     fPeakLoader.Stop();
@@ -2569,6 +2576,10 @@ void MainWindow::MessageReceived(BMessage* msg) {
                 const size_t got = fPeakLoader.Drain(*fPeaks);
                 if (got > 0 && fTimeline) fTimeline->Invalidate();
             }
+            // A project open's soundfont decode reports the same way: the
+            // worker fills only its own job, and the alert / engine reload
+            // land here on the window thread.
+            PollSoundfontPrime();
             // An export reports through the pulse: the worker writes only
             // atomics (the codebase's pattern for streamed values), and the bar
             // is a window this looper owns a messenger to.
@@ -3398,7 +3409,9 @@ void MainWindow::UpdatePulse() {
                    || (fRecCtl.fRecorder && fRecCtl.fRecorder->IsRecording())
                    || !fRender.fExportHandled      // an export's progress + completion
                    || !fRender.RegionJobHandled()  // ... and a region job's (M4.4)
-                   || fPeakLoader.HasWork();       // envelopes still arriving (M4.4)
+                   || fPeakLoader.HasWork()        // envelopes still arriving (M4.4)
+                   || fPrimeThread.joinable()      // soundfonts still decoding
+                   || fPrimePending;
     if (need && !fPulse) {
         fPulse = new BMessageRunner(BMessenger(this), new BMessage(MSG_PULSE),
                                     kPulseInterval);
@@ -3735,43 +3748,114 @@ bool MainWindow::SaveTo(const char* path) {
     return true;
 }
 
-// Decode every soundfont the loaded project references, here on the UI thread.
+// Decode every soundfont the loaded project references, off the window thread.
 //
-// This has to happen before the engine is built: MakeInstrument only LOOKS UP
-// the SoundfontCache, and Engine::Load runs again at every loop-record seam,
-// where a decode would stall the audio thread. A track whose file has moved
-// falls back to the synth voice, which is audible rather than silent — say so
-// once, listing the tracks, instead of failing the whole project open.
+// MakeInstrument only LOOKS UP the SoundfontCache, and Engine::Load runs again
+// at every loop-record seam, where a decode would stall the audio thread, so
+// the cache has to be filled before the engine renders those tracks. Doing that
+// here on the window thread froze the whole app for as long as a big kit takes
+// to decode; the worker fills its own job and the pulse shows the alert /
+// rebuilds a running engine once the samples are resident. A track whose file
+// has moved falls back to the synth voice, which is audible rather than silent
+// — say so once, listing the tracks, instead of failing the whole project open.
 void MainWindow::PrimeSoundfonts() {
-    std::string missing;
-    int nMissing = 0;
+    std::vector<PrimeTarget> targets;
     for (const Track& t : fProject->Tracks()) {
         if (t.type != TrackType::Midi || !t.instrument.UsesSoundfont()) continue;
         if (t.instrument.path.empty()) continue;
-        std::string err;
-        if (SoundfontCache::Instance().Load(t.instrument.path,
-                                            t.instrument.sf2Preset, &err))
-            continue;
-        if (nMissing < 8) {
-            missing += "\n  " + t.name + ": " + t.instrument.path;
-            if (!err.empty()) missing += "  (" + err + ")";
+        targets.push_back(PrimeTarget{ t.name, t.instrument.path,
+                                       t.instrument.sf2Preset });
+    }
+    const uint64_t gen = ++fPrimeGen;
+    // A pass for the project this one replaced must not report into it.
+    if (fPrimeJob) fPrimeJob->cancelled.store(true, std::memory_order_release);
+    fPrimePending = false;
+    fPrimePendingTargets.clear();
+    if (targets.empty()) {
+        UpdatePulse();
+        return;
+    }
+    if (fPrimeThread.joinable()) {
+        if (fPrimeJob && fPrimeJob->done.load(std::memory_order_acquire)) {
+            fPrimeThread.join();
+            fPrimeJob.reset();
+        } else {
+            // One pass at a time: remember the newest targets and start them
+            // as soon as the old worker has been reaped.
+            fPrimePending = true;
+            fPrimePendingTargets = std::move(targets);
+            UpdatePulse();
+            return;
         }
-        nMissing++;
     }
-    if (nMissing == 0) return;
-    if (nMissing > 8) {
-        char more[64];
-        std::snprintf(more, sizeof more, "\n  ...and %d more", nMissing - 8);
-        missing += more;
+    BeginSoundfontPrime(std::move(targets), gen);
+    UpdatePulse();
+}
+
+void MainWindow::BeginSoundfontPrime(std::vector<PrimeTarget> targets,
+                                     uint64_t gen) {
+    auto job = std::make_shared<PrimeJob>();
+    job->targets = std::move(targets);
+    job->gen = gen;
+    fPrimeJob = job;
+    fPrimeThread = std::thread(&MainWindow::SoundfontPrimeWorker, job);
+}
+
+void MainWindow::SoundfontPrimeWorker(std::shared_ptr<PrimeJob> job) {
+    // Static: it touches only the job and the process-wide cache, never the
+    // window, so a pass that finishes after the window is gone is harmless.
+    for (const PrimeTarget& t : job->targets) {
+        if (job->cancelled.load(std::memory_order_acquire)) break;
+        std::string err;
+        if (SoundfontCache::Instance().Load(t.path, t.preset, &err))
+            continue;
+        if (job->nMissing < 8) {
+            job->missing += "\n  " + t.name + ": " + t.path;
+            if (!err.empty()) job->missing += "  (" + err + ")";
+        }
+        job->nMissing++;
     }
-    const std::string text =
-        "Some instruments could not be loaded. Those tracks will play the "
-        "built-in synth voice until the files are available again."
-        + missing;
-    BAlert* a = new ThemedAlertWindow("Soundfonts", text.c_str(), "OK", nullptr, nullptr,
-                           B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-    a->SetShortcut(0, B_ESCAPE);
-    a->Go(nullptr);   // async: don't block the load
+    job->done.store(true, std::memory_order_release);
+}
+
+void MainWindow::PollSoundfontPrime() {
+    if (!fPrimeJob || !fPrimeJob->done.load(std::memory_order_acquire))
+        return;
+
+    if (fPrimeThread.joinable()) fPrimeThread.join();
+    std::shared_ptr<PrimeJob> job = std::move(fPrimeJob);
+    if (job->gen == fPrimeGen) {
+        if (job->nMissing > 0) {
+            std::string missing = job->missing;
+            if (job->nMissing > 8) {
+                char more[64];
+                std::snprintf(more, sizeof more, "\n  ...and %d more",
+                              job->nMissing - 8);
+                missing += more;
+            }
+            const std::string text =
+                "Some instruments could not be loaded. Those tracks will play "
+                "the built-in synth voice until the files are available again."
+                + missing;
+            BAlert* a = new ThemedAlertWindow("Soundfonts", text.c_str(), "OK",
+                                              nullptr, nullptr,
+                                              B_WIDTH_AS_USUAL,
+                                              B_WARNING_ALERT);
+            a->SetShortcut(0, B_ESCAPE);
+            a->Go(nullptr);   // async: don't block the load
+        }
+        // The samples landed after the project opened: a transport started in
+        // the meantime fell back to the synth voice, so rebuild it now that
+        // the cache holds them (a no-op while stopped).
+        fTransportCtl.ReloadActiveEngine();
+    }
+    if (fPrimePending) {
+        fPrimePending = false;
+        std::vector<PrimeTarget> targets = std::move(fPrimePendingTargets);
+        fPrimePendingTargets.clear();
+        BeginSoundfontPrime(std::move(targets), fPrimeGen);
+    }
+    UpdatePulse();
 }
 
 void MainWindow::LoadFrom(const char* path, bool asRecovery) {
@@ -3813,7 +3897,7 @@ void MainWindow::LoadFrom(const char* path, bool asRecovery) {
         RebuildRecentMenu();
     }
     UpdateTitle();
-    PrimeSoundfonts();        // decode MIDI-track soundfonts BEFORE the engine
+    PrimeSoundfonts();        // decode MIDI-track soundfonts off the window thread
     RebuildPeaks();           // waveform envelopes for the loaded clips
     ShowReplacedProject(fProject->transport.playhead);
     // After the views show the new project: the prompt is modal, and whatever

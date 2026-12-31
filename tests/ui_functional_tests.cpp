@@ -10024,6 +10024,61 @@ static void TestUxMixer(MainWindow* win, Project& project, CommandStack* stack) 
         }
         win->PostMessage(kMsgUiRefresh);
         CHECK(WaitFor([&] { return !WindowUp("Instrument \xE2\x80\x94 ux-midi"); }));
+
+        // The soundfont editor (T15 item 29): opening it must only look at the
+        // SoundfontCache, and the decode its explicit action starts runs off
+        // the window thread and reports its error through the pulse. A path
+        // that does not exist is enough to prove both without a fixture.
+        Track sfTrack;
+        sfTrack.id = project.NextTrackId();
+        sfTrack.type = TrackType::Midi;
+        sfTrack.name = "ux-sf2";
+        sfTrack.instrument.type = InstrumentType::Sf2;
+        sfTrack.instrument.path = "/tmp/daw-no-such-soundfont.sf2";
+        sfTrack.instrument.sf2Preset = 0;
+        CHECK(LockedAddTrack(win, project, sfTrack));
+        BMessage sfOpen(kMsgMixInst);
+        sfOpen.AddInt64("track", (int64)sfTrack.id);
+        win->PostMessage(&sfOpen);
+        const char* sfTitle = "Instrument \xE2\x80\x94 ux-sf2";
+        CHECK(WaitFor([&] { return WindowUp(sfTitle); }));
+        auto statusOf = [&](const char* title) -> std::string {
+            BWindow* iw = FindVisibleWindow(title);
+            if (!iw) return std::string();
+            std::string s;
+            if (iw->LockWithTimeout(1000000) == B_OK) {
+                if (BStringView* sv =
+                        dynamic_cast<BStringView*>(iw->FindView("st")))
+                    s = sv->Text() ? sv->Text() : "";
+                iw->Unlock();
+            }
+            return s;
+        };
+        CHECK(statusOf(sfTitle) == "not loaded");
+        // Give a decode that should NOT have started time to have wrongly run.
+        snooze(250000);
+        CHECK(statusOf(sfTitle) == "not loaded");
+        // A preset pick is an explicit action: it starts the decode, whose
+        // failure on this missing file must land in the status line.
+        if (BWindow* iw = FindVisibleWindow(sfTitle)) {
+            BMessage pick('ipst');   // MSG_PRESET
+            pick.AddInt32("preset", 1);
+            BMessenger(iw).SendMessage(&pick);
+        }
+        CHECK(WaitFor([&] {
+            const std::string s = statusOf(sfTitle);
+            return !s.empty() && s != "not loaded" && s != "decoding...";
+        }));
+        const std::string errText = statusOf(sfTitle);
+        CHECK(errText.find("could not open") != std::string::npos);
+        Shot("ux-instrument-soundfont");
+        if (win->LockWithTimeout(1000000) == B_OK) {
+            stack->Execute(std::make_unique<RemoveTrackCommand>(sfTrack.id),
+                           project);
+            win->Unlock();
+        }
+        win->PostMessage(kMsgUiRefresh);
+        CHECK(WaitFor([&] { return !WindowUp(sfTitle); }));
     }
 
     // --- A: an Open closes every window addressed by track id --------------

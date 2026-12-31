@@ -389,9 +389,25 @@ private:
     // asynchronous alert, so a report can never hold the window thread.
     void ReportError(const char* title, const std::string& detail);
     void UpdateTitle();              // "*name — Haiku DAW" while dirty
-    // Decode the loaded project's soundfonts into the SoundfontCache before
-    // the engine is built (it only ever looks them up). Warns about misses.
+    // Decode the loaded project's soundfonts off the window thread; the pulse
+    // applies the result (alert on misses, engine reload once resident).
+    struct PrimeTarget {
+        std::string name;
+        std::string path;
+        int         preset = 0;
+    };
+    struct PrimeJob {
+        std::vector<PrimeTarget> targets;
+        std::string              missing;
+        int                      nMissing = 0;
+        uint64_t                 gen = 0;
+        std::atomic<bool>        done{false};
+        std::atomic<bool>        cancelled{false};
+    };
     void PrimeSoundfonts();
+    void BeginSoundfontPrime(std::vector<PrimeTarget> targets, uint64_t gen);
+    void PollSoundfontPrime();
+    static void SoundfontPrimeWorker(std::shared_ptr<PrimeJob> job);
     void LoadSettings();             // ~/config/settings/HaikuDAW/settings
     void SaveSettings();
     void ImportAudio(const char* path);   // add a WAV as a clip (first track/playhead)
@@ -411,6 +427,11 @@ private:
     CommandStack*   fStack;          // non-owning
     PeakMap*        fPeaks;          // non-owning; new takes add entries here
     PeakLoader      fPeakLoader;     // waveform envelopes, off this thread (M4.4)
+    std::thread               fPrimeThread;
+    std::shared_ptr<PrimeJob> fPrimeJob;
+    bool                      fPrimePending = false;
+    std::vector<PrimeTarget>  fPrimePendingTargets;
+    uint64_t                  fPrimeGen = 0;   // newest project load wins
 
     // The window's panes (M1.4): the inspector/timeline split, and the docked
     // bottom pane (the editor and the browsers) under it. Both are BSplitViews,

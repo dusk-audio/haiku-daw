@@ -7,21 +7,23 @@
 #include "widgets/DawMenuField.h"
 #include "widgets/DawSlider.h"
 
-#include <Application.h>
-#include <Cursor.h>
 #include <Entry.h>
 #include <GroupView.h>
 #include <LayoutBuilder.h>
 #include <MenuItem.h>
+#include <MessageRunner.h>
 #include <SpaceLayoutItem.h>
 #include <Path.h>
 #include <PopUpMenu.h>
 #include <Slider.h>
 #include <StringView.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <strings.h>   // strcasecmp
+#include <thread>
 #include <utility>
 
 namespace daw {
@@ -34,6 +36,23 @@ enum {
     MSG_PICKED = 'ipkd',   // the file panel returned refs
     MSG_PRESET = 'ipst',   // SF2 preset chosen (field "preset")
     MSG_REBUILD = 'irbd',  // deferred Build(), see RebuildLater()
+    MSG_PULSE   = 'ipul',  // the decode poll
+};
+
+// The decode result is applied by the pulse: 20 Hz is enough for a status line
+// and keeps a long decode from flooding the looper with wakeups.
+static constexpr bigtime_t kDecodePulseInterval = 50000;
+
+// One off-thread soundfont decode. Shared with the worker by value, so a
+// decode that outlives the window still touches only this struct: the worker
+// never reaches back into the InstrumentWindow.
+struct InstrumentWindow::DecodeJob {
+    std::string         path;
+    int                 preset = 0;
+    uint64_t            gen = 0;
+    std::atomic<bool>   done{false};
+    LoadedInstrumentPtr inst;      // null on failure
+    std::string         error;
 };
 
 namespace {
@@ -89,10 +108,9 @@ InstrumentWindow::InstrumentWindow(BRect frame, InstrumentDesc inst,
     BLayoutBuilder::Group<>(this, B_VERTICAL).Add(root);
 
     // Reopening the editor on a track that already has a soundfont should show
-    // its state, not a blank row — but LOOK UP only. Decoding here would block
-    // this window's looper before it is even on screen, so a big kit would make
-    // the editor appear frozen the moment it opened. The project load
-    // (MainWindow::PrimeSoundfonts) has normally cached it already.
+    // its state, not a blank row — but LOOK UP only. Opening the editor must
+    // not start a multi-second decode of its own; an explicit action does. The
+    // project load (MainWindow::PrimeSoundfonts) has normally cached it already.
     if (fDesc.UsesSoundfont() && !fDesc.path.empty()) {
         if (fDesc.type == InstrumentType::Sf2) RefreshPresets();
         LoadSoundfontNow(false);
@@ -127,6 +145,7 @@ void InstrumentWindow::Retarget(InstrumentDesc inst, TrackId track,
     UpdateTitle(fTrackName.c_str());
     // The soundfont state is per path/preset, and the cache is process-wide:
     // look it up for the new voice rather than showing the old track's summary.
+    CancelDecode();
     fLoadOk = false;
     fPartial = false;
     fStatus.clear();
@@ -141,6 +160,14 @@ void InstrumentWindow::Retarget(InstrumentDesc inst, TrackId track,
 }
 
 InstrumentWindow::~InstrumentWindow() {
+    // Stop the poll first, then reap the worker before anything it could
+    // reference is released. It never touches this window (it fills only the
+    // shared job), but a joinable thread must never be left behind.
+    delete fPulse;
+    fPulse = nullptr;
+    if (fDecodeThread.joinable()) fDecodeThread.join();
+    fDecodeJob.reset();
+    fDecodePending = false;
     delete fPanel;
     delete fFilter;   // the panel never owned it
 }
@@ -181,35 +208,7 @@ void InstrumentWindow::RefreshPresets() {
         fDesc.sf2Preset = 0;
 }
 
-void InstrumentWindow::LoadSoundfontNow(bool allowDecode) {
-    fLoadOk = false;
-    fPartial = false;
-    fStatus.clear();
-    if (!fDesc.UsesSoundfont() || fDesc.path.empty()) return;
-
-    SoundfontCache& cache = SoundfontCache::Instance();
-    LoadedInstrumentPtr inst = cache.Get(fDesc.path, fDesc.sf2Preset);
-
-    if (!inst) {
-        if (!allowDecode) {
-            // Opening the editor must never block: report what the cache
-            // already holds and let an explicit action pay for a decode.
-            fStatus = "not loaded";
-            return;
-        }
-        // Decoding a big kit takes seconds and blocks this window's looper —
-        // show a real busy cursor so it doesn't just look wedged. (The audio
-        // thread is unaffected; only this editor stalls.)
-        BCursor busy(B_CURSOR_ID_PROGRESS);
-        if (be_app) be_app->SetCursor(&busy);
-        std::string err;
-        inst = cache.Load(fDesc.path, fDesc.sf2Preset, &err);
-        if (be_app) be_app->SetCursor(B_CURSOR_SYSTEM_DEFAULT);
-        if (!inst) {
-            fStatus = err.empty() ? "could not load" : err;
-            return;
-        }
-    }
+void InstrumentWindow::ApplyLoaded(const LoadedInstrumentPtr& inst) {
     fLoadOk = true;
     // A partial load still plays, but the kit is missing samples — say so
     // rather than reporting the truncated counts as if they were the whole
@@ -224,6 +223,139 @@ void InstrumentWindow::LoadSoundfontNow(bool allowDecode) {
                   inst->regions.size(), inst->samples.size(), bytes / 1048576.0);
     fStatus = buf;
     if (fPartial) fStatus += "  \xE2\x80\x94 INCOMPLETE: " + inst->warning;
+}
+
+void InstrumentWindow::LoadSoundfontNow(bool allowDecode) {
+    fLoadOk = false;
+    fPartial = false;
+    fStatus.clear();
+    if (!fDesc.UsesSoundfont() || fDesc.path.empty()) {
+        CancelDecode();
+        return;
+    }
+
+    SoundfontCache& cache = SoundfontCache::Instance();
+    LoadedInstrumentPtr inst = cache.Get(fDesc.path, fDesc.sf2Preset);
+
+    if (inst) {
+        CancelDecode();
+        ApplyLoaded(inst);
+        return;
+    }
+    if (!allowDecode) {
+        // Opening the editor must never block: report what the cache
+        // already holds and let an explicit action pay for a decode.
+        CancelDecode();
+        fStatus = "not loaded";
+        return;
+    }
+    // An explicit action: decode on a worker thread rather than this window's
+    // looper. The pulse picks the result up -- status, INCOMPLETE warning or
+    // the error text -- and rebuilds the status line.
+    if (!DecodeInFlightFor(fDesc.path, fDesc.sf2Preset))
+        StartDecode(fDesc.path, fDesc.sf2Preset);
+    fStatus = "decoding...";
+}
+
+bool InstrumentWindow::DecodeInFlightFor(const std::string& path,
+                                         int preset) const {
+    // A finished job still waiting for the pulse counts too: asking again for
+    // the same file must not start a second decode just before the result lands.
+    if (fDecodeJob && fDecodeJob->gen == fDecodeGen
+        && fDecodeJob->path == path && fDecodeJob->preset == preset)
+        return true;
+    return fDecodePending && fPendingPath == path
+           && fPendingPreset == preset;
+}
+
+void InstrumentWindow::StartDecode(const std::string& path, int preset) {
+    const uint64_t gen = ++fDecodeGen;
+    if (fDecodeThread.joinable()) {
+        if (fDecodeJob && fDecodeJob->done.load(std::memory_order_acquire)) {
+            // Already finished: join returns at once and we can start now.
+            fDecodeThread.join();
+            fDecodeJob.reset();
+        } else {
+            // A decode in progress cannot be joined here without blocking the
+            // window. Remember the newest request; the pulse starts it when
+            // the old worker has ended and been reaped.
+            fDecodePending = true;
+            fPendingPath = path;
+            fPendingPreset = preset;
+            UpdateDecodePulse();
+            return;
+        }
+    }
+    BeginDecode(path, preset, gen);
+    UpdateDecodePulse();
+}
+
+void InstrumentWindow::BeginDecode(const std::string& path, int preset,
+                                   uint64_t gen) {
+    auto job = std::make_shared<DecodeJob>();
+    job->path = path;
+    job->preset = preset;
+    job->gen = gen;
+    fDecodeJob = job;
+    fDecodeThread = std::thread(&InstrumentWindow::DecodeWorker, job);
+}
+
+void InstrumentWindow::DecodeWorker(std::shared_ptr<DecodeJob> job) {
+    // Static and self-contained: it calls only the process-wide cache, writes
+    // the result into the job, and never touches the window that started it.
+    std::string err;
+    job->inst = SoundfontCache::Instance().Load(job->path, job->preset, &err);
+    job->error = err;
+    job->done.store(true, std::memory_order_release);
+}
+
+void InstrumentWindow::CancelDecode() {
+    // A result still in flight is now stale. The decode itself cannot be
+    // interrupted, so let it finish and have the pulse reap it without
+    // applying it.
+    ++fDecodeGen;
+    fDecodePending = false;
+    fPendingPath.clear();
+    fPendingPreset = 0;
+    UpdateDecodePulse();
+}
+
+void InstrumentWindow::PollDecode() {
+    if (!fDecodeJob || !fDecodeJob->done.load(std::memory_order_acquire))
+        return;
+
+    if (fDecodeThread.joinable()) fDecodeThread.join();
+    std::shared_ptr<DecodeJob> job = std::move(fDecodeJob);
+    if (job->gen == fDecodeGen) {
+        if (job->inst) {
+            ApplyLoaded(job->inst);
+        } else {
+            fLoadOk = false;
+            fPartial = false;
+            fStatus = job->error.empty() ? "could not load" : job->error;
+        }
+        RebuildLater();
+    }
+    if (fDecodePending) {
+        fDecodePending = false;
+        const std::string path = fPendingPath;
+        const int preset = fPendingPreset;
+        fPendingPath.clear();
+        fPendingPreset = 0;
+        BeginDecode(path, preset, fDecodeGen);
+    }
+    UpdateDecodePulse();
+}
+
+void InstrumentWindow::UpdateDecodePulse() {
+    const bool need = fDecodeThread.joinable() || fDecodePending;
+    if (need && !fPulse) {
+        fPulse = new BMessageRunner(BMessenger(this), new BMessage(MSG_PULSE),
+                                    kDecodePulseInterval);
+    } else if (!need && fPulse) {
+        delete fPulse;
+        fPulse = nullptr;
+    }
 }
 
 static BSlider* AdsrRow(const char* label, int slot,
@@ -413,6 +545,8 @@ void InstrumentWindow::MessageReceived(BMessage* msg) {
                 if (wantSf2 != haveSf2) { fDesc.path.clear(); fDesc.sf2Preset = 0; }
                 RefreshPresets();
                 LoadSoundfontNow();
+            } else {
+                CancelDecode();
             }
             Apply();
             RebuildLater();
@@ -472,6 +606,9 @@ void InstrumentWindow::MessageReceived(BMessage* msg) {
         }
         case MSG_REBUILD:
             Build();
+            break;
+        case MSG_PULSE:
+            PollDecode();
             break;
         case MSG_WAVE: {
             int32 wv = 0;
