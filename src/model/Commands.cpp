@@ -57,6 +57,8 @@ bool RemoveTrackCommand::Do(Project& p) {
     if (!t) return false;
     fRemoved = *t;
     fIndex   = p.IndexOfTrack(fTrack);
+    fOldLearn = p.midiLearn;
+    RemoveMidiBindingsForTrack(p.midiLearn, fTrack);
     return p.RemoveTrack(fTrack);
 }
 
@@ -65,6 +67,7 @@ void RemoveTrackCommand::Undo(Project& p) {
         p.InsertTrack((size_t)fIndex, fRemoved);
     else
         p.AddTrack(fRemoved);
+    p.midiLearn = fOldLearn;
 }
 
 // --- SetTrackNameCommand ----------------------------------------------
@@ -293,13 +296,16 @@ bool ClearEffectsCommand::Do(Project& p) {
     Track* t = p.FindTrack(fTrack);
     if (!t) return false;
     fOld = t->fx;
+    fOldLearn = p.midiLearn;
     t->fx.clear();
+    ReconcileFxMidiBindings(p, fTrack, fOld, t->fx);
     return true;
 }
 
 void ClearEffectsCommand::Undo(Project& p) {
     if (Track* t = p.FindTrack(fTrack))
         t->fx = fOld;
+    p.midiLearn = fOldLearn;
 }
 
 // --- RemoveClipCommand ------------------------------------------------
@@ -1455,12 +1461,17 @@ bool SetFxCommand::Do(Project& p) {
     else if (Track* t = p.FindTrack(fTrack)) dst = &t->fx;
     if (!dst) return false;
     fOld = *dst;
+    if (!fMaster) fOldLearn = p.midiLearn;
     *dst = fNew;
+    // An insert that moved follows its learn binding; one that is gone takes
+    // the binding with it (only track chains carry learn targets).
+    if (!fMaster) ReconcileFxMidiBindings(p, fTrack, fOld, fNew);
     return true;
 }
 void SetFxCommand::Undo(Project& p) {
     if (fMaster) { p.masterFx = fOld; return; }
     if (Track* t = p.FindTrack(fTrack)) t->fx = fOld;
+    p.midiLearn = fOldLearn;
 }
 
 bool SetFxBypassCommand::Do(Project& p) {
@@ -1607,6 +1618,15 @@ bool SetFxParamCommand::Do(Project& p) {
     // (CommandStack skips a command whose Do returns false).
     return !fOld.empty();
 }
+bool SetMidiLearnCommand::Do(Project& p) {
+    fOld = p.midiLearn;
+    p.midiLearn = fNew;
+    return true;
+}
+void SetMidiLearnCommand::Undo(Project& p) {
+    p.midiLearn = fOld;
+}
+
 void SetFxParamCommand::Undo(Project& p) {
     std::vector<EffectDesc>* chain = FxChainFor(p, fTrack, fMaster);
     if (!chain || fIndex < 0 || fIndex >= (int)chain->size()) return;
@@ -1864,6 +1884,7 @@ bool FreezeTrackCommand::Do(Project& p) {
     fSFreezeGain  = t->freezeGain;
     fSFreezePan   = t->freezePan;
     fSFreezeType  = t->freezeType;
+    fOldLearn     = p.midiLearn;
     fCaptured     = true;
 
     if (fFreeze) {
@@ -1878,7 +1899,9 @@ bool FreezeTrackCommand::Do(Project& p) {
 
         t->clips.assign(1, fFrozenClip);
         t->midiClips.clear();
+        std::vector<EffectDesc> before = t->fx;
         t->fx.clear();
+        ReconcileFxMidiBindings(p, fTrack, before, t->fx);
         t->gain = 1.0f;
         t->pan  = 0.0f;
         t->type = TrackType::Audio;
@@ -1915,6 +1938,7 @@ void FreezeTrackCommand::Undo(Project& p) {
     t->freezeGain   = fSFreezeGain;
     t->freezePan    = fSFreezePan;
     t->freezeType   = fSFreezeType;
+    p.midiLearn     = fOldLearn;
 }
 
 // --- the Project Settings window's edits (M3.6) -----------------------------

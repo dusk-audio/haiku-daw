@@ -261,4 +261,16 @@ constexpr uint32 kMsgShowFx = 'shfx';
 // (clip fades, positions, etc. are otherwise only read at Load).
 constexpr uint32 kMsgReloadEngine = 'reld';
 
+// --- MIDI learn (spec 63) -------------------------------------------------
+// Any control -> MainWindow: arm learn for this target / forget its binding.
+// The target descriptor travels as int32 "kind" (MidiTarget), int64 "track",
+// int32 "fx", int32 "slot" (and optional float "min"/"max"); see
+// MidiLearnUi.h for the one encoder/decoder.
+constexpr uint32 kMsgMidiLearnArm    = 'mlar';
+constexpr uint32 kMsgMidiLearnForget = 'mlfg';
+// MainWindow -> the views that draw a badge: the armed target and the whole
+// binding list, encoded by MidiLearnUi.h. Sent on opening a window, on every
+// arm/forget, and after a CC changed a value.
+constexpr uint32 kMsgMidiLearnState  = 'mlst';
+
 } // namespace daw

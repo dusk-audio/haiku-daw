@@ -531,6 +531,24 @@ private:
     // Push zeros to the mixer (the meter tick stops with the transport, so
     // without this the rack froze at its last playing value).
     void PushSilenceToMixer();
+    // --- MIDI learn (spec 63) ----------------------------------------------
+    // The audio thread never knows about bindings: it publishes each
+    // controller's latest value and a change counter (Engine::LiveCc*), and
+    // the 60 Hz pulse resolves them here. PollMidiLearn() is the consumer: the
+    // armed control takes the first controller move as its binding, and every
+    // later move drives the binding's target through the ordinary undoable
+    // parameter command, coalesced per controller so one turn of a knob is one
+    // undo step.
+    void PollMidiLearn();
+    // One controller move against one binding: the target's own narrow command.
+    bool ApplyMidiLearnCc(const MidiBinding& b, int ccValue);
+    // A learned controller: upsert into the list, one undoable edit.
+    void CommitMidiLearnBinding(const MidiBinding& b);
+    // Bindings + the armed control, to the views that draw a badge/highlight.
+    void PushMidiLearnState();
+    // Defensive prune after a track/insert removal: if any binding names a
+    // target the model no longer has, drop it as ONE undoable edit.
+    void PruneMidiLearnBindings();
     // Every window whose content is addressed by track id, closed because the
     // project was replaced (see the definition).
     void CloseTrackWindows();
@@ -637,6 +655,12 @@ private:
     BRefFilter*               fAudioFilter = nullptr;     // (BFilePanel never
     BRefFilter*               fMidiFilter = nullptr;      //  owns its filter)
     BMessenger                fRollMsgr;     // last-opened piano roll (playhead)
+    // MIDI learn (spec 63): the armed control, the published-controller
+    // snapshot gate, and the Engine object whose counter it follows (a replaced
+    // engine starts its counter over, so the tracker is re-seeded).
+    LearnSession              fMidiLearn;
+    CcSnapshotTracker         fMidiLearnSnapshot;
+    const Engine*             fMidiLearnEngine = nullptr;
 
     // --- the piano roll's sync + audition (package 51) ---------------------
     // Every open roll (the docked view and the popped-out window) is pushed the

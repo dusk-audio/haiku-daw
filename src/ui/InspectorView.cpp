@@ -2,6 +2,7 @@
 
 #include "UiMetrics.h"
 #include "Widgets.h"
+#include "MidiLearnUi.h"
 #include "EffectsWindow.h"
 #include "MixerWindow.h"   // kMsgMixFxAdd (the docked plugin page, T2)
 #include "PluginBrowser.h"
@@ -84,6 +85,26 @@ void InspectorView::SetTrack(TrackId id) {
 
 BSize InspectorView::MinSize() {
     return BSize(Themed(168.0f), Themed(264.0f));
+}
+
+void InspectorView::SetMidiLearnArmed(bool armed, const MidiBinding& target) {
+    if (fLearnArmed == armed
+        && (!armed || SameMidiTarget(fLearnTarget, target))) return;
+    fLearnArmed = armed;
+    fLearnTarget = target;
+    Invalidate();
+}
+
+void InspectorView::OpenMidiLearnMenu(const MidiBinding& target,
+                                      BPoint screenAt) {
+    const MidiBinding* bound = fProject ? FindMidiBinding(fProject->midiLearn, target)
+                                        : nullptr;
+    const bool armed = fLearnArmed && SameMidiTarget(fLearnTarget, target);
+    const int pick = ShowMidiLearnMenu(screenAt, bound ? bound->cc : -1, armed);
+    if (pick < 0 || Window() == nullptr) return;
+    BMessage m(pick == 0 ? kMsgMidiLearnArm : kMsgMidiLearnForget);
+    EncodeMidiTarget(m, target);
+    Window()->PostMessage(&m);
 }
 
 void InspectorView::FrameResized(float width, float height) {
@@ -474,6 +495,49 @@ void InspectorView::Draw(BRect) {
     if (fMeterLR.IsValid()) DrawMeterBar(this, fMeterLR, fPeakL, false, -1.0f, fHoldL.Frac());
     if (fMeterRR.IsValid()) DrawMeterBar(this, fMeterRR, fPeakR, false, -1.0f, fHoldR.Frac());
     DrawClipLamp(this, fLampR, fClipL.Clipped() || fClipR.Clipped());
+    // MIDI-learn badges and the armed highlight (spec 63). The bindings are
+    // the project's own, so this view needs no pushed copy -- only the armed
+    // target (SetMidiLearnArmed) comes from the window.
+    {
+        MidiBinding gainTarget;
+        gainTarget.target = MidiTarget::TrackGain;
+        gainTarget.track = t->id;
+        MidiBinding panTarget;
+        panTarget.target = MidiTarget::TrackPan;
+        panTarget.track = t->id;
+        const MidiBinding* gainBind =
+            FindMidiBinding(fProject->midiLearn, gainTarget);
+        const MidiBinding* panBind =
+            FindMidiBinding(fProject->midiLearn, panTarget);
+        const bool gainArmed = fLearnArmed
+            && SameMidiTarget(fLearnTarget, gainTarget);
+        const bool panArmed = fLearnArmed
+            && SameMidiTarget(fLearnTarget, panTarget);
+        if (gainBind || gainArmed) {
+            const BRect br(b.right - pad - MidiLearnBadgeWidth(),
+                           fGainValueR.top, b.right - pad,
+                           fGainValueR.top + MidiLearnBadgeHeight());
+            const std::string label =
+                MidiLearnBadgeText(gainBind, gainArmed);
+            DrawMidiLearnBadge(this, br, label.c_str(), gainArmed);
+        }
+        if (panBind || panArmed) {
+            const float top = fPanR.top + (compact ? 0.0f : Themed(18.0f));
+            const BRect br(b.right - pad - MidiLearnBadgeWidth(), top,
+                           b.right - pad, top + MidiLearnBadgeHeight());
+            const std::string label =
+                MidiLearnBadgeText(panBind, panArmed);
+            DrawMidiLearnBadge(this, br, label.c_str(), panArmed);
+        }
+        if (gainArmed && fFaderR.IsValid()) {
+            SetHighColor(ColAccent());
+            StrokeRect(fFaderR.InsetByCopy(-Themed(2.0f), -Themed(2.0f)));
+        }
+        if (panArmed) {
+            SetHighColor(ColAccent());
+            StrokeRect(fPanR.InsetByCopy(-Themed(2.0f), -Themed(2.0f)));
+        }
+    }
     char db[24];
     if (!(t->gain > 0.0f)) std::snprintf(db, sizeof(db), "-inf dB");
     else std::snprintf(db, sizeof(db), "%+.1f dB", 20.0f * std::log10(t->gain));
@@ -626,7 +690,19 @@ void InspectorView::MouseDown(BPoint where) {
     }
 
     // Fader / pan drags (preview by writing the model, commit on mouse-up).
+    // A secondary click on either opens the MIDI-learn menu instead (spec 63).
+    int32 buttons = 0;
+    if (BMessage* cur = Window() ? Window()->CurrentMessage() : nullptr)
+        cur->FindInt32("buttons", &buttons);
+    const bool secondary = (buttons & B_SECONDARY_MOUSE_BUTTON) != 0;
     if (fFaderR.IsValid() && fFaderR.InsetByCopy(0.0f, -Themed(6.0f)).Contains(where)) {
+        if (secondary) {
+            MidiBinding target;
+            target.target = MidiTarget::TrackGain;
+            target.track = id;
+            OpenMidiLearnMenu(target, ConvertToScreen(where));
+            return;
+        }
         fDrag = Drag::Fader; fDragOrig = t->gain;
         fDragTrack = id; fDragStartY = where.y;
         PostAutoTouch(Window(), (int64)id, kAutoTargetGain, -1, -1, true, t->gain);
@@ -634,6 +710,13 @@ void InspectorView::MouseDown(BPoint where) {
         return;
     }
     if (fPanR.Contains(where)) {
+        if (secondary) {
+            MidiBinding target;
+            target.target = MidiTarget::TrackPan;
+            target.track = id;
+            OpenMidiLearnMenu(target, ConvertToScreen(where));
+            return;
+        }
         fDrag = Drag::Pan; fDragOrig = t->pan; fDragStartY = where.y;
         fDragTrack = id;
         PostAutoTouch(Window(), (int64)id, kAutoTargetPan, -1, -1, true, t->pan);

@@ -10325,6 +10325,7 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_file_filters.h"
 #include "ui_ripple_delete.h"
 #include "ui_archive.h"
+#include "ui_midi_learn.h"
 
 // --- package 62: automation write / touch / latch ---------------------------
 // Drives the real inspector fader with posted mouse messages while the
@@ -10667,6 +10668,7 @@ static int32 TestThread(void*) {
     TestKeyMap(win, project, stack);
     TestMetering(win, project, stack);
     TestInputMonitor(win, project, stack);
+    TestMidiLearn(win, project, &stack);
     TestTransportBar(win, project);
     TestTransportGlyphs(win);
     TestRegionJob(win, project);

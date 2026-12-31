@@ -44,6 +44,7 @@ add_library(daw_model
     src/model/RangeEdit.cpp     # kit-free time-range slicing (M2.4)
     src/model/SmfIO.cpp         # kit-free Standard MIDI File reader/writer
     src/model/MidiOps.cpp       # kit-free MIDI note transforms (quantize/humanize/legato)
+    src/model/MidiLearn.cpp     # kit-free MIDI learn target validation + pruning
     src/model/ProjectTimebase.cpp # kit-free frame rescale for a sample-rate change
     src/model/ProjectResample.cpp # kit-free media conversion at another rate
     src/app/AppSettings.cpp     # kit-free app settings text serializer
@@ -577,6 +578,12 @@ add_test(NAME stream_pool_tests COMMAND stream_pool_tests)
 add_executable(midicontrol_tests tests/midicontrol_tests.cpp)
 target_link_libraries(midicontrol_tests PRIVATE daw_model)
 add_test(NAME midicontrol_tests COMMAND midicontrol_tests)
+
+# MIDI learn (spec 63): the kit-free binding list, the 0..127 mapping, the
+# learn session, the snapshot counter gate and the command's undo exactness.
+add_executable(midilearn_tests tests/midilearn_tests.cpp)
+target_link_libraries(midilearn_tests PRIVATE daw_model)
+add_test(NAME midilearn_tests COMMAND midilearn_tests)
 
 # MIDI expression (package 32): bend as an integrated ratio (verified against a
 # sample-by-sample reference, so a phase jump cannot pass), the mod wheel's

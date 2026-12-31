@@ -1195,6 +1195,132 @@ int main() {
         }
         std::remove(path);
     }
+    // --- MIDI learn (spec 63): round-trip, absent = empty, invalid dropped,
+    // and an empty list writes nothing (byte-identical to the old format) ---
+    {
+        const char* lp = "midilearn_tmp.dawproj";
+        Project a;
+        CommandStack s;
+        s.Execute(std::make_unique<AddTrackCommand>(TrackType::Audio, "Learn"), a);
+        TrackId t = a.Tracks().front().id;
+        s.Execute(std::make_unique<AddEffectCommand>(t, LowPassDesc(600.0f)), a);
+        s.Execute(std::make_unique<AddEffectCommand>(t, DelayDesc()), a);
+
+        // No bindings: no midilearn lines at all.
+        CHECK(ProjectIO::Save(a, lp));
+        std::string emptyBytes;
+        {
+            std::ifstream in(lp);
+            std::stringstream ss; ss << in.rdbuf();
+            emptyBytes = ss.str();
+        }
+        CHECK(emptyBytes.find("midilearn") == std::string::npos);
+
+        std::vector<MidiBinding> list;
+        MidiBinding g; g.target = MidiTarget::TrackGain; g.track = t;
+        g.channel = 0; g.cc = 7; list.push_back(g);
+        MidiBinding p; p.target = MidiTarget::TrackPan; p.track = t;
+        p.channel = 3; p.cc = 10; list.push_back(p);
+        MidiBinding m; m.target = MidiTarget::MasterGain;
+        m.channel = kMidiLearnAnyChannel; m.cc = 11; list.push_back(m);
+        MidiBinding f; f.target = MidiTarget::FxParam; f.track = t;
+        f.fxIndex = 1; f.slot = 2; f.channel = 15; f.cc = 74; list.push_back(f);
+        s.Execute(std::make_unique<SetMidiLearnCommand>(list), a);
+        CHECK(ProjectIO::Save(a, lp));
+
+        Project b;
+        CHECK(ProjectIO::Load(b, lp));
+        CHECK(b.midiLearn.size() == 4);
+        if (b.midiLearn.size() == 4) {
+            CHECK(b.midiLearn[0].target == MidiTarget::TrackGain);
+            CHECK(b.midiLearn[0].track == t);
+            CHECK(b.midiLearn[0].channel == 0);
+            CHECK(b.midiLearn[0].cc == 7);
+            CHECK(b.midiLearn[1].target == MidiTarget::TrackPan);
+            CHECK(b.midiLearn[1].channel == 3 && b.midiLearn[1].cc == 10);
+            CHECK(b.midiLearn[2].target == MidiTarget::MasterGain);
+            CHECK(b.midiLearn[2].channel == kMidiLearnAnyChannel
+                  && b.midiLearn[2].cc == 11);
+            CHECK(b.midiLearn[3].target == MidiTarget::FxParam);
+            CHECK(b.midiLearn[3].track == t);
+            CHECK(b.midiLearn[3].fxIndex == 1 && b.midiLearn[3].slot == 2);
+            CHECK(b.midiLearn[3].channel == 15 && b.midiLearn[3].cc == 74);
+        }
+
+        // Clearing back to empty produces the exact pre-change bytes again.
+        s.Execute(std::make_unique<SetMidiLearnCommand>(
+            std::vector<MidiBinding>{}), a);
+        CHECK(ProjectIO::Save(a, lp));
+        {
+            std::ifstream in(lp);
+            std::stringstream ss; ss << in.rdbuf();
+            CHECK(ss.str() == emptyBytes);
+        }
+        std::remove(lp);
+
+        // An absent list loads empty (an old file has none of these lines).
+        const char* op = "midilearn_old_tmp.dawproj";
+        {
+            std::ofstream out(op);
+            out << "DAW 1 1\n"
+                << "sampleRate 48000\n"
+                << "tempo 120 0\n"
+                << "master 1\n"
+                << "timesig 4 4\n"
+                << "track 1 audio 1 0 0 0 0 \"Old\" 0 72 0 0 0\n"
+                << "enddaw\n";
+        }
+        Project oldP;
+        CHECK(ProjectIO::Load(oldP, op));
+        CHECK(oldP.midiLearn.empty());
+        std::remove(op);
+
+        // Invalid selectors / indexes are dropped, never clamped; an unknown
+        // kind is skipped; a hand-written valid line still loads.
+        const char* ip = "midilearn_bad_tmp.dawproj";
+        {
+            std::ofstream out(ip);
+            out << "DAW 1 1\n"
+                << "sampleRate 48000\n"
+                << "tempo 120 0\n"
+                << "master 1\n"
+                << "timesig 4 4\n"
+                << "track 1 audio 1 0 0 0 0 \"T\" 0 72 0 0 0\n"
+                << "fx 0 4 0 500 0.7 0\n"
+                << "midilearn trackgain 1 99 7\n"     // channel out of range
+                << "midilearn trackgain 1 0 999\n"    // CC out of range
+                << "midilearn trackgain 1 -2 7\n"     // channel below any
+                << "midilearn trackgain 9 0 7\n"      // no such track
+                << "midilearn trackgain 1 2 7\n"      // valid
+                << "midilearn fx 1 5 0 1 20\n"        // no such insert
+                << "midilearn fx 1 0 9 1 20\n"        // invalid slot
+                << "midilearn fx 1 0 3 1 21\n"        // valid
+                << "midilearn unknown 1 2 3\n"        // unknown kind skipped
+                << "midilearn mastergain 0 64\n"      // valid
+                << "enddaw\n";
+        }
+        Project q;
+        CHECK(ProjectIO::Load(q, ip));
+        CHECK(q.midiLearn.size() == 3);
+        if (q.midiLearn.size() == 3) {
+            int gain = 0, fx = 0, master = 0;
+            for (const MidiBinding& bk : q.midiLearn) {
+                if (bk.target == MidiTarget::TrackGain) {
+                    gain++;
+                    CHECK(bk.track == 1 && bk.channel == 2 && bk.cc == 7);
+                } else if (bk.target == MidiTarget::FxParam) {
+                    fx++;
+                    CHECK(bk.track == 1 && bk.fxIndex == 0 && bk.slot == 3
+                          && bk.channel == 1 && bk.cc == 21);
+                } else if (bk.target == MidiTarget::MasterGain) {
+                    master++;
+                    CHECK(bk.channel == 0 && bk.cc == 64);
+                }
+            }
+            CHECK(gain == 1 && fx == 1 && master == 1);
+        }
+        std::remove(ip);
+    }
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

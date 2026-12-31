@@ -1,6 +1,8 @@
 #include "EffectsWindow.h"
 
 #include "UiMetrics.h"
+#include "Widgets.h"   // DrawMidiLearnBadge (spec 63)
+#include "MidiLearnUi.h"
 #include "../dsp/Eq.h"
 #include "../dsp/Delay.h"   // Delay::DivisionName / kDivisionCount (sync selector)
 #include "../dsp/SidechainKey.h"   // kExtKeySlot (the picker writes it)
@@ -247,12 +249,33 @@ static std::vector<KnobDef> KnobsForDesc(const EffectDesc& d) {
 
 EffectsView::EffectsView(BRect frame, std::vector<EffectDesc> chain,
                          TrackId track, BMessenger apply, int focusSlot,
-                         std::vector<std::pair<TrackId, std::string>> keySources)
+                         std::vector<std::pair<TrackId, std::string>> keySources,
+                         bool allowMidiLearn)
     : BView(frame, "fx", B_FOLLOW_LEFT_RIGHT | B_FOLLOW_TOP, B_WILL_DRAW),
       fChain(std::move(chain)), fTrack(track), fApply(apply),
       fKeySources(std::move(keySources)),
+      fMidiLearnAllowed(allowMidiLearn),
       fFocus(focusSlot >= 0 && focusSlot < (int)fChain.size() ? focusSlot : -1) {
     ApplyTheme();
+}
+
+void EffectsView::SetMidiLearnState(bool armed, const MidiBinding& armedTarget,
+                                    const std::vector<MidiBinding>& bindings) {
+    fLearnArmed = armed;
+    fLearnTarget = armedTarget;
+    fMidiLearn = bindings;
+    Invalidate();
+}
+
+void EffectsView::OpenMidiLearnMenu(MidiBinding target, BPoint screenAt) {
+    if (!fMidiLearnAllowed) return;
+    target.channel = kMidiLearnAnyChannel;
+    target.cc = 0;
+    const MidiBinding* bound = FindMidiBinding(fMidiLearn, target);
+    const bool armed = fLearnArmed && SameMidiTarget(fLearnTarget, target);
+    const int pick = ShowMidiLearnMenu(screenAt, bound ? bound->cc : -1, armed);
+    if (pick == 0)      SendMidiLearnArm(fApply, target);
+    else if (pick == 1) SendMidiLearnForget(fApply, target);
 }
 
 void EffectsView::ApplyTheme() {
@@ -416,7 +439,8 @@ void EffectsView::Apply() {
 void EffectsView::Retarget(std::vector<EffectDesc> chain, TrackId track,
                            int focusSlot,
                            std::vector<std::pair<TrackId, std::string>>
-                               keySources) {
+                               keySources,
+                           bool allowMidiLearn) {
     // A deliberate retarget: whatever was in flight belongs to the chain that is
     // leaving -- but it is COMMITTED to that chain first, not dropped. The edit
     // already reached the engine (kMsgFxLive during the drag, the wheel's live
@@ -437,6 +461,7 @@ void EffectsView::Retarget(std::vector<EffectDesc> chain, TrackId track,
     // keeping the old list then is exactly the self-key (a one-track project,
     // retargeted from the master chain to that track).
     fKeySources = std::move(keySources);
+    fMidiLearnAllowed = allowMidiLearn;
     fFocus = (focusSlot >= 0 && focusSlot < (int)fChain.size()) ? focusSlot : -1;
     fHits.clear();
     // The hovered band belonged to the chain that is leaving (package 52).
@@ -468,7 +493,7 @@ void EffectsView::SetChain(std::vector<EffectDesc> chain) {
 // --- drawing --------------------------------------------------------------
 
 void EffectsView::DrawKnob(BRect r, const char* label, float value,
-                           float mn, float mx) {
+                           float mn, float mx, const char* badge, bool armed) {
     const float cx = (r.left + r.right) * 0.5f;
     const float cy = r.top + kDialCy;   // pushed down so the dial clears the label
     const float rad = kDialR;
@@ -484,9 +509,21 @@ void EffectsView::DrawKnob(BRect r, const char* label, float value,
     // clip to the cell and let the ellipsis show there is more.
     SetHighColor(ColText());
     BString lbl(label);
-    TruncateString(&lbl, B_TRUNCATE_END, r.Width() - 2.0f);
+    const bool hasBadge = badge != nullptr && badge[0] != '\0';
+    float labelW = r.Width() - (hasBadge ? MidiLearnBadgeWidth() : 0.0f) - 2.0f;
+    if (labelW < 8.0f) labelW = 8.0f;
+    TruncateString(&lbl, B_TRUNCATE_END, labelW);
     DrawString(lbl.String(),
                BPoint(cx - StringWidth(lbl.String()) * 0.5f, r.top + 10));
+    if (hasBadge) {
+        const BRect br(r.right - MidiLearnBadgeWidth() + 2.0f, r.top,
+                       r.right, r.top + MidiLearnBadgeHeight());
+        DrawMidiLearnBadge(this, br, badge, armed);
+    }
+    if (armed) {
+        SetHighColor(ColAccent());
+        StrokeRect(r);
+    }
 
     // Tick scale around the -135..+135 sweep; the reached ticks are lit.
     for (int i = 0; i <= 10; i++) {
@@ -920,11 +957,37 @@ void EffectsView::Draw(BRect) {
             for (size_t pi = 0; pi < hp.size(); pi++) {
                 const HostParam& p = hp[pi];
                 const float val = d.p(pi);
+                MidiBinding target;
+                target.target = MidiTarget::FxParam;
+                target.track = fTrack;
+                target.fxIndex = (int)i;
+                target.slot = (int)pi;
+                const MidiBinding* bound = fMidiLearnAllowed
+                    ? FindMidiBinding(fMidiLearn, target) : nullptr;
+                const bool armedHere = fMidiLearnAllowed && fLearnArmed
+                    && SameMidiTarget(fLearnTarget, target);
+                float labelLeft = panel.left + 10;
+                const float labelW = kParamLabelW - 6.0f;
+                if (bound || armedHere) {
+                    const float bw = MidiLearnBadgeWidth();
+                    const BRect br(labelLeft, ry + 5, labelLeft + bw,
+                                   ry + 5 + MidiLearnBadgeHeight());
+                    const std::string label =
+                        MidiLearnBadgeText(bound, armedHere);
+                    DrawMidiLearnBadge(this, br, label.c_str(), armedHere);
+                    labelLeft += bw + 4.0f;
+                }
+                if (armedHere) {
+                    SetHighColor(ColAccent());
+                    StrokeRect(BRect(panel.left + 3, ry + 1, panel.right - 3,
+                                     ry + kParamRowH - 1));
+                }
 
                 BString lbl(p.name);
-                TruncateString(&lbl, B_TRUNCATE_END, kParamLabelW - 6.0f);
+                TruncateString(&lbl, B_TRUNCATE_END,
+                               std::max(8.0f, labelW - (labelLeft - (panel.left + 10))));
                 SetHighColor(ColText());
-                DrawString(lbl.String(), BPoint(panel.left + 10, ry + 15));
+                DrawString(lbl.String(), BPoint(labelLeft, ry + 15));
 
                 BRect tr(panel.left + 10 + kParamLabelW, ry + 5,
                          panel.right - 10 - kParamValW, ry + kParamRowH - 9);
@@ -979,7 +1042,19 @@ void EffectsView::Draw(BRect) {
             float kx = panel.left + 8;
             for (const KnobDef& k : knobs) {
                 BRect kr(kx, knobTop, kx + kKnobW, knobTop + kKnobH);
-                DrawKnob(kr, k.label, d.p((size_t)k.slot), k.mn, k.mx);
+                MidiBinding target;
+                target.target = MidiTarget::FxParam;
+                target.track = fTrack;
+                target.fxIndex = (int)i;
+                target.slot = k.slot;
+                const MidiBinding* bound = fMidiLearnAllowed
+                    ? FindMidiBinding(fMidiLearn, target) : nullptr;
+                const bool armedHere = fMidiLearnAllowed && fLearnArmed
+                    && SameMidiTarget(fLearnTarget, target);
+                const std::string label =
+                    MidiLearnBadgeText(bound, armedHere);
+                DrawKnob(kr, k.label, d.p((size_t)k.slot), k.mn, k.mx,
+                         label.empty() ? nullptr : label.c_str(), armedHere);
                 fHits.push_back({ (int)i, 0, k.slot, kr, k.mn, k.mx });
                 kx += kKnobW + 4;
             }
@@ -1098,19 +1173,59 @@ void EffectsView::MouseDown(BPoint where) {
     const int kind = HitTest(where, &h);
     if (kind < 0) return;
 
-    // Right-click a knob toggles automation of that parameter (per-track only;
-    // the master chain has no per-track automation lanes).
+    // Right-click a parameter (a knob or a generic parameter row): the menu
+    // carries the automation toggle (knobs only, the pre-existing action) and
+    // MIDI Learn / Forget (spec 63). No MIDI-learn items on the master chain.
     int32 buttons = 0;
     if (BMessage* m = Window() ? Window()->CurrentMessage() : nullptr)
         m->FindInt32("buttons", &buttons);
-    if ((buttons & B_SECONDARY_MOUSE_BUTTON) && kind == 0
+    if ((buttons & B_SECONDARY_MOUSE_BUTTON) && (kind == 0 || kind == 9)
         && h.effect >= 0 && h.effect < (int)fChain.size()) {
-        BMessage m(kMsgToggleFxAuto);
-        m.AddInt64("track", (int64)fTrack);
-        m.AddInt32("fx", h.effect);
-        m.AddInt32("slot", h.slot);
-        m.AddFloat("val", fChain[h.effect].p((size_t)h.slot));
-        fApply.SendMessage(&m);
+        MidiBinding target;
+        target.target = MidiTarget::FxParam;
+        target.track = fTrack;
+        target.fxIndex = h.effect;
+        target.slot = h.slot;
+        const MidiBinding* bound = fMidiLearnAllowed
+            ? FindMidiBinding(fMidiLearn, target) : nullptr;
+        const bool armedHere = fMidiLearnAllowed && fLearnArmed
+            && SameMidiTarget(fLearnTarget, target);
+
+        BPopUpMenu* menu = new BPopUpMenu("param", false, false);
+        BMenuItem* autoItem = nullptr;
+        if (kind == 0) {
+            autoItem = new ThemedMenuItem("Toggle Automation", nullptr);
+            menu->AddItem(autoItem);
+            menu->AddSeparatorItem();
+        }
+        BMenuItem* learnItem = nullptr;
+        BMenuItem* forgetItem = nullptr;
+        if (fMidiLearnAllowed) {
+            learnItem = new ThemedMenuItem(
+                armedHere ? "MIDI Learn (listening)" : "MIDI Learn", nullptr);
+            menu->AddItem(learnItem);
+            forgetItem = new ThemedMenuItem("Forget MIDI Learn", nullptr);
+            forgetItem->SetEnabled(bound != nullptr);
+            menu->AddItem(forgetItem);
+        }
+        if (autoItem == nullptr && learnItem == nullptr) {
+            delete menu;
+            return;
+        }
+        BMenuItem* sel = menu->Go(ConvertToScreen(where), false, true);
+        if (sel != nullptr && sel == autoItem) {
+            BMessage m(kMsgToggleFxAuto);
+            m.AddInt64("track", (int64)fTrack);
+            m.AddInt32("fx", h.effect);
+            m.AddInt32("slot", h.slot);
+            m.AddFloat("val", fChain[h.effect].p((size_t)h.slot));
+            fApply.SendMessage(&m);
+        } else if (sel != nullptr && sel == learnItem) {
+            SendMidiLearnArm(fApply, target);
+        } else if (sel != nullptr && sel == forgetItem) {
+            SendMidiLearnForget(fApply, target);
+        }
+        delete menu;
         return;
     }
 
@@ -1641,7 +1756,8 @@ EffectsWindow::EffectsWindow(BRect frame, std::vector<EffectDesc> chain,
                              TrackId track, BMessenger apply, int focusSlot,
                              const char* trackName,
                              std::vector<std::pair<TrackId, std::string>>
-                                 keySources)
+                                 keySources,
+                             bool allowMidiLearn)
     : BWindow(frame, "Effects", B_TITLED_WINDOW,
               B_NOT_MINIMIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS),
       fTrack(track), fApply(apply) {
@@ -1653,7 +1769,7 @@ EffectsWindow::EffectsWindow(BRect frame, std::vector<EffectDesc> chain,
     BRect b = Bounds();
     BRect vr(b.left, b.top, b.right - B_V_SCROLL_BAR_WIDTH, b.bottom);
     fView = new EffectsView(vr, std::move(chain), track, apply, focusSlot,
-                            std::move(keySources));
+                            std::move(keySources), allowMidiLearn);
     BScrollView* sv = new BScrollView("sv", fView, B_FOLLOW_ALL_SIDES, 0,
                                       false, true);
     AddChild(sv);
@@ -1721,9 +1837,12 @@ void EffectsWindow::MessageReceived(BMessage* msg) {
             msg->FindString("keysrcname", i, &name);
             keySources.push_back({(TrackId)id, name.String()});
         }
+        bool allowMidiLearn = true;
+        msg->FindBool("mlallow", &allowMidiLearn);
         fTrack = (TrackId)tid;
         if (title != nullptr && title[0] != '\0') SetTitle(title);
-        fView->Retarget(std::move(chain), fTrack, focus, std::move(keySources));
+        fView->Retarget(std::move(chain), fTrack, focus, std::move(keySources),
+                        allowMidiLearn);
         FitToContent();               // the new chain is a different height
         if (IsHidden()) Show();
         Activate(true);               // "show and activate the existing one"
@@ -1739,6 +1858,14 @@ void EffectsWindow::MessageReceived(BMessage* msg) {
         // this its next commit would rewrite every insert from a stale
         // snapshot, reverting whatever happened elsewhere in the meantime.
         fView->SetChain(DecodeFxChain(*msg));
+        return;
+    }
+    if (msg->what == kMsgMidiLearnState) {
+        bool armed = false;
+        MidiBinding armedTarget;
+        std::vector<MidiBinding> bindings;
+        DecodeMidiLearnState(*msg, &armed, &armedTarget, &bindings);
+        fView->SetMidiLearnState(armed, armedTarget, bindings);
         return;
     }
     BWindow::MessageReceived(msg);

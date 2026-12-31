@@ -6,6 +6,7 @@
 
 #include "UiMetrics.h"
 
+#include <String.h>
 #include <View.h>
 #include <GradientLinear.h>
 
@@ -121,6 +122,39 @@ inline void DrawFader(BView* v, BRect r, float frac, float unityFrac) {
     v->SetHighColor(ColText());
     v->StrokeLine(BPoint(cap.left + Themed(3.0f), cy),
                   BPoint(cap.right - Themed(3.0f), cy));
+}
+
+// A MIDI-learn badge ("CC 7", or "Learn" while armed for this control). One
+// drawing rule for every control that shows one: the inspector's fader/pan,
+// the mixer strip and the effects editor's knobs/rows.
+inline float MidiLearnBadgeWidth() { return Themed(38.0f); }
+inline float MidiLearnBadgeHeight() { return Themed(14.0f); }
+inline void DrawMidiLearnBadge(BView* v, BRect r, const char* text, bool armed) {
+    if (!r.IsValid() || text == nullptr || text[0] == '\0') return;
+    const BFont small = ThemeFontSmall();
+    v->SetFont(&small);
+    if (armed) {
+        v->SetHighColor(ColAccent());
+        v->FillRoundRect(r, Themed(2.0f), Themed(2.0f));
+        v->SetHighColor(LabelOn(ColAccent()));
+    } else {
+        v->SetHighColor(ColHeaderHi());
+        v->FillRoundRect(r, Themed(2.0f), Themed(2.0f));
+        v->SetHighColor(ColAccent());
+        v->StrokeRoundRect(r, Themed(2.0f), Themed(2.0f));
+    }
+    BString label(text);
+    v->TruncateString(&label, B_TRUNCATE_END,
+                      std::max(0.0f, r.Width() - Themed(4.0f)));
+    font_height fh;
+    v->GetFontHeight(&fh);
+    const float x = (r.left + r.right - v->StringWidth(label.String())) * 0.5f;
+    const float y = (r.top + r.bottom - fh.ascent - fh.descent) * 0.5f
+                  + fh.ascent;
+    v->SetHighColor(armed ? LabelOn(ColAccent()) : ColAccent());
+    v->DrawString(label.String(), BPoint(x, y));
+    const BFont font = ThemeFont();
+    v->SetFont(&font);
 }
 
 // The one meter bar (M3.3): a recessed well, a fill mapped through the dB
