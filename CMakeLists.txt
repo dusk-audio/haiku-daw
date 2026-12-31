@@ -812,6 +812,7 @@ if(HAIKU)
         src/ui/ExportProgressWindow.cpp
         src/ui/QuantizeWindow.cpp
         src/ui/MixerWindow.cpp
+        src/ui/HistoryWindow.cpp
         src/ui/MarkersWindow.cpp
         src/ui/PreferencesWindow.cpp   # the Preferences window (M3.5)
         src/ui/ProjectSettingsWindow.cpp # the Project Settings window (M3.6)

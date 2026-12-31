@@ -116,6 +116,31 @@ public:
         return fRedo.empty() ? std::string() : fRedo.back().cmd->Name();
     }
 
+    // --- the history list (the Undo History window) -------------------------
+    // What a history panel lists: the entries behind the current state, oldest
+    // first, and the ones ahead of it, next-to-redo first. The names are the
+    // commands' own, the same ones the Edit menu shows.
+    size_t UndoDepth() const { return fUndo.size(); }
+    size_t RedoDepth() const { return fRedo.size(); }
+    std::string UndoNameAt(size_t i) const {
+        return i < fUndo.size() ? fUndo[i].cmd->Name() : std::string();
+    }
+    std::string RedoNameAt(size_t i) const {
+        return i < fRedo.size() ? fRedo[fRedo.size() - 1 - i].cmd->Name()
+                                : std::string();
+    }
+
+    // Walk the history to a position: `undoSteps` back from here, then
+    // `redoSteps` forward. Each step is an ordinary Undo()/Redo(), so the
+    // stack's own rules (serials, the redo list, MarkSaved) are unchanged.
+    // Clamped at both ends; returns how many steps were actually taken.
+    size_t MoveTo(Project& p, size_t undoSteps, size_t redoSteps) {
+        size_t moved = 0;
+        while (undoSteps > 0 && Undo(p)) { undoSteps--; moved++; }
+        while (redoSteps > 0 && Redo(p)) { redoSteps--; moved++; }
+        return moved;
+    }
+
     // --- unsaved-changes tracking -----------------------------------------
     // The serial of the state the stack is at right now: the top entry's, or
     // the base serial when the stack is empty.

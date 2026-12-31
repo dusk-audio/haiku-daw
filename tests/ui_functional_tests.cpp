@@ -10265,6 +10265,7 @@ static void TestLv2InsertPresets(MainWindow* win, Project& project) {
 #include "ui_commercial_workspace.h"
 #include "ui_commercial_native.h"
 #include "ui_lv2_audio_feed.h"
+#include "ui_history.h"
 
 static int32 TestThread(void*) {
     // A leftover recovery file makes the window open its "Recover?" alert when
@@ -10378,6 +10379,7 @@ static int32 TestThread(void*) {
     // branch.
     TestNewProjectTemplates(win, project, stack);
     TestFileMenuFlows(win, project, stack);
+    TestUndoHistory(win, project, stack);
     TestUnsavedChanges(win, project, stack);   // last: it replaces the project
     // The mixer and the windows it shares a session with (package 52). Also
     // replaces the project (its item-A check IS a project replacement), which

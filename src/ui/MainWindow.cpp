@@ -17,6 +17,7 @@
 #include "SampleBrowser.h"
 #include "MixerWindow.h"
 #include "MarkersWindow.h"   // the markers/locations list (M2.7)
+#include "HistoryWindow.h"   // the undo history list (post-1.0)
 #include "PluginBrowser.h"
 #include "ExportWindow.h"
 #include "ExportProgressWindow.h"
@@ -455,6 +456,10 @@ MainWindow::MainWindow(BRect frame, Project* project, CommandStack* stack,
     fRedoItem->SetEnabled(false);
     editMenu->AddItem(fUndoItem);
     editMenu->AddItem(fRedoItem);
+    // The undo history list (post-1.0): the stack's own entries, click to go
+    // to one. No shortcut: the window is a look-up, not a per-keystroke thing.
+    editMenu->AddItem(new ThemedMenuItem("Undo History" B_UTF8_ELLIPSIS,
+                                         new BMessage(MSG_UNDO_HISTORY)));
     editMenu->AddSeparatorItem();
     fCutItem = new ThemedMenuItem("Cut", new BMessage(MSG_EDIT_CUT), 'X');
     fCopyItem = new ThemedMenuItem("Copy", new BMessage(MSG_EDIT_COPY), 'C');
@@ -2291,36 +2296,30 @@ void MainWindow::MessageReceived(BMessage* msg) {
         case MSG_EDIT_UNDO:
             if (fStack->CanUndo()) {
                 fStack->Undo(*fProject);
-                // An undo can move or remove the insert an open native editor is
-                // showing, and with the transport stopped ReloadActiveEngine
-                // does nothing at all -- so this cannot wait for a rebuild.
-                ValidateFxWatch();
-                fTransportCtl.ReloadActiveEngine();   // brings the engine to the model's state
-                PublishFxParamsNow();   // ... and only then republish
-                // Same staleness rule as a native commit: an undo rewrites the
-                // chain under an open panel's copy.
-                PushChainToFxWindow(fFxTrack);
-                fTimeline->Invalidate();
-                UpdateEditMenu();
-                UpdateTitle();
-                // ... and the MIDI editor: the undo rewrote the region its
-                // snapshot shows (package 51 — this was the stale-list bug).
-                RefreshRolls(true);
+                AfterHistoryChange();
             }
             break;
         case MSG_EDIT_REDO:
             if (fStack->CanRedo()) {
                 fStack->Redo(*fProject);
-                ValidateFxWatch();
-                fTransportCtl.ReloadActiveEngine();   // brings the engine to the model's state
-                PublishFxParamsNow();   // ... and only then republish
-                PushChainToFxWindow(fFxTrack);
-                fTimeline->Invalidate();
-                UpdateEditMenu();
-                UpdateTitle();
-                RefreshRolls(true);
+                AfterHistoryChange();
             }
             break;
+        case MSG_UNDO_HISTORY:      // Edit > Undo History (post-1.0)
+            ShowHistoryWindow();
+            break;
+        case kMsgHistoryJump: {
+            // A click in the history list: walk the stack there in one go, then
+            // refresh everything ONCE (the same work an Undo/Redo does).
+            int32 undo = 0, redo = 0;
+            msg->FindInt32("undo", &undo);
+            msg->FindInt32("redo", &redo);
+            if (undo < 0) undo = 0;
+            if (redo < 0) redo = 0;
+            if (fStack->MoveTo(*fProject, (size_t)undo, (size_t)redo) > 0)
+                AfterHistoryChange();
+            break;
+        }
         // The Edit menu (M2.4): the timeline owns the range and the clipboard.
         // With the DOCKED piano roll focused they belong to the roll instead
         // (package 51): the roll is a view of this window, so the menu bar's
@@ -3758,6 +3757,7 @@ void MainWindow::LoadFrom(const char* path, bool asRecovery) {
         return;
     }
     fStack->Clear();          // history from the previous project is invalid
+    PushHistoryList();        // ... and the history window shows it emptied
     if (asRecovery) {
         fDoc.NoteRecovered(); // unsaved, nameless work (see ProjectDocument)
         fRecCtl.fTakeDir.clear();
@@ -4140,6 +4140,7 @@ void MainWindow::NewProjectFrom(const std::string& templateId,
     // and length at the new rate. AdoptProjectRate rescales first.
     AdoptProjectRate(*fProject, rate);
     fStack->Clear();
+    PushHistoryList();
     fDoc.NoteNew();               // no path, and nothing to lose
     fRecCtl.fTakeDir.clear();
     UpdateTitle();
@@ -5189,6 +5190,58 @@ void MainWindow::PushMarkers() {
     }
     m.AddInt64("playhead", (int64)fProject->transport.playhead);
     fMarkersMsgr.SendMessage(&m);
+}
+
+// What an undo, a redo and a jump in the history list all do afterwards: an
+// undo can move or remove the insert an open native editor is showing, and
+// with the transport stopped ReloadActiveEngine does nothing at all -- so this
+// cannot wait for a rebuild.
+void MainWindow::AfterHistoryChange() {
+    ValidateFxWatch();
+    fTransportCtl.ReloadActiveEngine();   // brings the engine to the model's state
+    PublishFxParamsNow();                 // ... and only then republish
+    // Same staleness rule as a native commit: an undo rewrites the chain under
+    // an open panel's copy.
+    PushChainToFxWindow(fFxTrack);
+    fTimeline->Invalidate();
+    UpdateEditMenu();
+    UpdateTitle();
+    // ... and the MIDI editor: the undo rewrote the region its snapshot shows
+    // (package 51 — this was the stale-list bug).
+    RefreshRolls(true);
+    PushHistoryList();
+}
+
+// The stack's own entries to the history window: the undo side oldest first,
+// the redo side next-to-redo first. Names only — the window knows no model.
+void MainWindow::PushHistoryList() {
+    if (!fHistoryMsgr.IsValid() || !fStack) return;
+    BMessage m(kMsgHistoryList);
+    const size_t undo = fStack->UndoDepth(), redo = fStack->RedoDepth();
+    m.AddInt32("undoDepth", (int32)undo);
+    m.AddInt32("redoDepth", (int32)redo);
+    for (size_t i = 0; i < undo; i++)
+        m.AddString("undo", fStack->UndoNameAt(i).c_str());
+    for (size_t i = 0; i < redo; i++)
+        m.AddString("redo", fStack->RedoNameAt(i).c_str());
+    fHistoryMsgr.SendMessage(&m);
+}
+
+// Edit > Undo History: one window, like the markers list (M1.4's rule). Asking
+// again brings the open one forward with the current list.
+void MainWindow::ShowHistoryWindow() {
+    if (fHistoryMsgr.IsValid()) {
+        PushHistoryList();
+        BMessage act(kMsgHistoryActivate);
+        fHistoryMsgr.SendMessage(&act);
+        return;
+    }
+    BRect wr(180, 150, 180 + 320, 150 + 300);
+    HistoryWindow* win = new HistoryWindow(wr, BMessenger(this));
+    fHistoryMsgr = BMessenger(win);
+    win->Show();
+    PushHistoryList();
+    win->Activate();
 }
 
 // View > Markers: one window, like the mixer (M1.4's rule). Asking again

@@ -105,6 +105,9 @@ constexpr uint32 MSG_EXPORT_STEMS_REF = 'stmr';
 constexpr uint32 MSG_THEME_MODE       = 'thmm';
 // View > Markers (M2.7): the markers/locations list window, single-instance.
 constexpr uint32 MSG_MARKERS          = 'mkrs';
+// Edit > Undo History (post-1.0): the undo-history list window (single-
+// instance; the functional test opens it with this message).
+constexpr uint32 MSG_UNDO_HISTORY     = 'hist';
 // View > Marker Lane: the flag strip between the ruler and the lanes.
 constexpr uint32 MSG_MARKER_LANE      = 'mkln';
 // Track > Duplicate Track (the whole track, with fresh clip ids).
@@ -449,6 +452,13 @@ private:
     // PushMarkers (the kMsgUiRefresh handler calls it), so the window is never
     // stale.
     void ShowMarkersWindow();
+    // Edit > Undo History: the stack's list in its own window, pushed on every
+    // history change; a click in it walks the stack to that entry.
+    void ShowHistoryWindow();
+    void PushHistoryList();
+    // What every undo/redo/jump does afterwards: the engine, the fx panel,
+    // the timeline, the menus, the title, the rolls and the history window.
+    void AfterHistoryChange();
     void PushMarkers();
     // The effects window is single-instance (T2): this shows and activates the
     // one that exists, retargeted at `track`/`focusSlot`, or creates it. Every
@@ -540,6 +550,7 @@ private:
     // PushTrackPeaks compares this with the model's).
     std::vector<uint64_t>     fMixerLayout;
     BMessenger                fMarkersMsgr;  // open markers window (the list push)
+    BMessenger                fHistoryMsgr;  // open undo history window (ditto)
     BMessenger                fRollMsgr;     // last-opened piano roll (playhead)
 
     // --- the piano roll's sync + audition (package 51) ---------------------

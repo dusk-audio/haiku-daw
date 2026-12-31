@@ -182,6 +182,57 @@ static void test_mark_unsaved() {
     CHECK(!s.IsDirty());
 }
 
+// The undo-history panel reads the stack through UndoDepth/UndoNameAt (oldest
+// first) and RedoNameAt (next-to-redo first); MoveTo walks to a chosen state
+// in one call, clamped at both ends, and the serials follow the walk.
+static void test_history_list_and_jump() {
+    std::printf("test_history_list_and_jump\n");
+    Project p;
+    CommandStack s;
+    CHECK(s.UndoDepth() == 0 && s.RedoDepth() == 0);
+    CHECK(s.UndoNameAt(0).empty() && s.RedoNameAt(0).empty());
+    AddAudioTrack(p, s, "One");
+    AddAudioTrack(p, s, "Two");
+    AddAudioTrack(p, s, "Three");
+    CHECK(s.UndoDepth() == 3 && s.RedoDepth() == 0);
+    CHECK(s.UndoNameAt(0) == "Add Track");
+    CHECK(s.UndoNameAt(2) == "Add Track");
+    CHECK(s.UndoNameAt(3).empty());        // past the end: nothing, not a crash
+    CHECK(s.RedoNameAt(0).empty());
+    CHECK(p.Tracks().size() == 3);
+
+    // One step back: the redo list names the undone entry first.
+    CHECK(s.Undo(p));
+    CHECK(s.UndoDepth() == 2 && s.RedoDepth() == 1);
+    CHECK(s.RedoNameAt(0) == "Add Track");
+    CHECK(s.RedoNameAt(1).empty());
+
+    // Jump to the state after entry 0 (one track).
+    CHECK(s.MoveTo(p, 1, 0) == 1);
+    CHECK(p.Tracks().size() == 1);
+    CHECK(s.UndoDepth() == 1 && s.RedoDepth() == 2);
+
+    // Forward past the end: clamped, and every undone step lands.
+    CHECK(s.MoveTo(p, 0, 99) == 2);
+    CHECK(p.Tracks().size() == 3);
+    CHECK(s.UndoDepth() == 3 && s.RedoDepth() == 0);
+    CHECK(s.MoveTo(p, 0, 0) == 0);
+
+    // Both directions at once: 2 back, 1 forward = net one back.
+    CHECK(s.MoveTo(p, 2, 1) == 3);
+    CHECK(p.Tracks().size() == 2);
+    CHECK(s.UndoDepth() == 2 && s.RedoDepth() == 1);
+
+    // The serials follow the walk: a jump away from the saved state reads
+    // dirty, and walking back to it reads clean again.
+    s.MarkSaved();
+    CHECK(!s.IsDirty());
+    CHECK(s.MoveTo(p, 1, 0) == 1);
+    CHECK(s.IsDirty());
+    CHECK(s.MoveTo(p, 0, 1) == 1);
+    CHECK(!s.IsDirty());
+}
+
 int main() {
     test_dirty_across_undo_redo();
     test_coalesced_drag_after_save_is_dirty();
@@ -189,6 +240,7 @@ int main() {
     test_save_at_the_trimmed_empty_state_then_cycle();
     test_saved_entry_trimmed_away_is_still_the_saved_state();
     test_mark_unsaved();
+    test_history_list_and_jump();
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
