@@ -6472,7 +6472,16 @@ static void TestBigProjectPlayback(MainWindow* win, Project& project) {
     // (2026-12-30): 180-204 ms plain, 222-380 ms across runs of the SAME
     // binary — the bound catches the 3.1 s build-on-the-window-thread
     // regression, not a busy repaint.
-    CHECK(uiMs < 500000);
+    //
+    // The screenshot pass (DAW_UI_SHOTS) runs `screenshot` subprocesses from
+    // Shot() while the graph is built: measured 2.1 s for the build under that
+    // load against 203 ms quiet, same binary. These two budgets belong to a
+    // quiet machine, so a loaded pass prints the numbers and skips the bounds.
+    const char* shotsDir = std::getenv("DAW_UI_SHOTS");
+    const bool loadedPass = shotsDir != nullptr && shotsDir[0] != '\0';
+    if (loadedPass)
+        std::printf("  big project: timing bounds skipped under DAW_UI_SHOTS\n");
+    CHECK(loadedPass || uiMs < 500000);
     // The graph still lands. M4.1 measured 2592 ms and M4.2 3439 ms for this
     // project (39 tracks then); M4.3's stream pool and the batched priming bring
     // the ENGINE's own build inside the plan's 300 ms — that is the number below,
@@ -6492,7 +6501,7 @@ static void TestBigProjectPlayback(MainWindow* win, Project& project) {
     // same binary gives 203-210 ms with warm caches and 419-638 ms on a freshly
     // booted VM (332 files opened cold: 339 ms open + 104 ms prime), so the
     // bound leaves that cold-cache headroom while staying 4x under 3295.
-    CHECK(buildUs > 0 && buildUs < 900000);
+    CHECK(loadedPass || (buildUs > 0 && buildUs < 900000));
     CHECK(readyMs < 12000000);
     // Sound actually comes out: the pool is filling the clips at the playhead,
     // so the master meter reads a level. This is the end-to-end guard for the
