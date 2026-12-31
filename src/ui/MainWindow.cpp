@@ -4153,8 +4153,10 @@ void MainWindow::CleanupUnusedMedia() {
     const std::vector<std::string> unused =
         UnreferencedAudioFiles(*fProject, projectPath, dir);
     if (unused.empty()) {
-        ReportError("Cleanup Unused Media",
-                    "No unused audio files in " + dir + ".");
+        // Nothing to delete is the success outcome, not an error: say so on
+        // the status line and leave the alert for the confirmation and the
+        // failures.
+        SetTransportStatus(("No unused audio files in " + dir + ".").c_str());
         return;
     }
 
@@ -4239,9 +4241,21 @@ void MainWindow::ArchiveProjectTo(const std::string& destinationDir) {
         return;
     }
     // Archiving onto the project's own folder would copy every file onto
-    // itself -- the project file first, truncating the real one.
+    // itself -- the project file first, truncating the real one. The lexical
+    // comparison is the cheap pre-filter and the one that also covers a
+    // destination that does not exist yet; when both directories exist,
+    // dev+ino identity catches a symlink (or any other spelling) that
+    // resolves to the project's folder without spelling it the same way.
     const std::string projectDir = DirOfPath(projectPath.c_str());
-    if (NormalizePath(destinationDir) == NormalizePath(projectDir)) {
+    bool sameDir = NormalizePath(destinationDir) == NormalizePath(projectDir);
+    if (!sameDir) {
+        struct stat destSt, projectSt;
+        sameDir = stat(destinationDir.c_str(), &destSt) == 0
+               && stat(projectDir.c_str(), &projectSt) == 0
+               && destSt.st_dev == projectSt.st_dev
+               && destSt.st_ino == projectSt.st_ino;
+    }
+    if (sameDir) {
         ReportError("Archive Project",
                     "The archive needs a folder other than the project's own:\n"
                     + projectDir);
